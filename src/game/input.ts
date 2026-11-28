@@ -1,78 +1,109 @@
-import type { Camera } from './camera';
-import type { AimStyle, FighterId, GameMode } from './types';
-
 export interface InputCallbacks {
-  getMode(): GameMode;
-  getAimStyle(): AimStyle;
   isPlaying(): boolean;
+  isPaused(): boolean;
   onUnlockAudio(): void;
-  onLookUpdate(fighterId: FighterId, lookYaw: number, lookPitch: number): void;
-  onMoveInput(fighterId: FighterId, forward: number, right: number): void;
-  onThrow(fighterId: FighterId, power: number): void;
-  onDodgeChange(fighterId: FighterId, active: boolean): void;
-  onJump(fighterId: FighterId): void;
-  onCrouchChange(fighterId: FighterId, active: boolean): void;
+  onLookUpdate(lookYaw: number, lookPitch: number): void;
+  onMoveInput(forward: number, right: number): void;
+  onThrow(power: number, isHoldRepeat?: boolean): void;
+  onSecondaryAttack?(isHoldRepeat?: boolean): void;
+  onAttackHoldChange?(primaryHeld: boolean, secondaryHeld: boolean): void;
+  onDodgeChange(active: boolean): void;
+  onJump(): void;
+  onCrouchChange(active: boolean): void;
   onSelectWeaponIndex(index: number): void;
   onCycleWeapon(delta: 1 | -1): void;
+  onQuickSwitch?(): void;
+  onReload?(): void;
+  onRequestLaserAd(): void;
   onTogglePause(): void;
   onPointerLockLost(): void;
 }
 
-const MAX_LOOK_YAW = 0.82;
-const MIN_LOOK_PITCH = -0.34;
-const MAX_LOOK_PITCH = 0.42;
-const MOUSE_SENS = 0.0022;
-const TOUCH_SENS = 0.0038;
+const MIN_LOOK_PITCH = -0.52;
+const MAX_LOOK_PITCH = 0.55;
+const BASE_MOUSE_SENS = 0.0022;
+const BASE_TOUCH_SENS = 0.0042;
+const TAP_MAX_MOVE_PX = 10;
 
-/**
- * True CS2 First-Person Pointer-Lock Mouselook + Matrix Dodge + CS2 Jump/Crouch Controller:
- * - Desktop Endless: Requests Pointer Lock (hides OS cursor completely!). Crosshair stays locked
- *   dead-center; moving the mouse rotates the 3D FPS camera via raw `movementX/movementY`!
- *   Left-Click fires straight down the center crosshair; Right-Click holds Matrix Backbend;
- *   Middle-Click / Space jumps; Ctrl / C crouches; Scroll switches ammo; ESC pauses & unlocks cursor.
- * - Fallback (if Pointer Lock unavailable/blocked in sandbox): Still hides OS cursor over canvas
- *   and steers the 3D FPS camera smoothly from mouse movement!
- * - Mobile Touch: Drag anywhere on screen to rotate 3D camera around center crosshair; tap/release shoots!
- * - Keyboard-Only: W/A/S/D or Arrows rotate 3D camera, F/Enter shoots, Space jumps, Ctrl/C crouches, Shift Matrix!
- */
+function normalizeAngle(rad: number): number {
+  let a = rad;
+  while (a > Math.PI) a -= Math.PI * 2;
+  while (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 export class InputController {
   private canvas: HTMLCanvasElement;
   private cb: InputCallbacks;
+  private cleanups: (() => void)[] = [];
 
   private keys = new Set<string>();
-  private look: Record<FighterId, { yaw: number; pitch: number }> = {
-    p1: { yaw: 0, pitch: -0.02 },
-    p2: { yaw: 0, pitch: -0.02 },
-  };
+  private look = { yaw: 0, pitch: -0.02 };
+  private sensitivity = 1.0;
 
-  private touchSessions = new Map<number, { fighterId: FighterId; lastX: number; lastY: number; moved: number }>();
-  private btnDodge: Record<FighterId, boolean> = { p1: false, p2: false };
-  private mouseDodge: Record<FighterId, boolean> = { p1: false, p2: false };
-  private keyDodge: Record<FighterId, boolean> = { p1: false, p2: false };
-  private btnCrouch: Record<FighterId, boolean> = { p1: false, p2: false };
-  private keyCrouch: Record<FighterId, boolean> = { p1: false, p2: false };
-  private touchMove = { up: false, down: false, left: false, right: false };
+  private touchSessions = new Map<number, { lastX: number; lastY: number; moved: number }>();
+  private btnDodge = false;
+  private keyDodge = false;
+  private btnCrouch = false;
+  private keyCrouch = false;
+  private btnFire = false;
+  private keyFire = false;
+  private lmbHeld = false;
+  private rmbHeld = false;
+  private lastPrimaryHeld = false;
+  private lastSecondaryHeld = false;
 
-  private rmbPointerId: number | null = null;
-  private rmbFighter: FighterId = 'p1';
-  private lmbHeld: Record<FighterId, boolean> = { p1: false, p2: false };
+  private joystickPointerId: number | null = null;
+  private joystickVec = { forward: 0, right: 0 };
+
   private lastWheelTime = 0;
   private wasPointerLocked = false;
 
-  constructor(canvas: HTMLCanvasElement, _camera: Camera, cb: InputCallbacks) {
+  constructor(canvas: HTMLCanvasElement, cb: InputCallbacks) {
     this.canvas = canvas;
     this.cb = cb;
 
     this.bindPointerLock();
     this.bindCanvasEvents();
     this.bindKeyboardEvents();
-    this.bindActionButtons();
+    this.bindTouchControls();
+  }
+
+  private listen<K extends keyof WindowEventMap>(
+    target: Window,
+    type: K,
+    handler: (ev: WindowEventMap[K]) => void,
+    options?: AddEventListenerOptions
+  ): void;
+  private listen<K extends keyof DocumentEventMap>(
+    target: Document,
+    type: K,
+    handler: (ev: DocumentEventMap[K]) => void,
+    options?: AddEventListenerOptions
+  ): void;
+  private listen<K extends keyof HTMLElementEventMap>(
+    target: HTMLElement,
+    type: K,
+    handler: (ev: HTMLElementEventMap[K]) => void,
+    options?: AddEventListenerOptions
+  ): void;
+  private listen(
+    target: EventTarget,
+    type: string,
+    handler: EventListenerOrEventListenerObject,
+    options?: AddEventListenerOptions
+  ): void {
+    target.addEventListener(type, handler, options);
+    this.cleanups.push(() => target.removeEventListener(type, handler, options));
+  }
+
+  setSensitivity(mult: number): void {
+    this.sensitivity = Math.max(0.3, Math.min(2.5, mult));
   }
 
   requestPointerLock(): void {
-    if (this.cb.getMode() !== 'endless') return;
     if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) return;
-    if (document.pointerLockElement === this.canvas) return;
+    if (typeof document === 'undefined' || document.pointerLockElement === this.canvas) return;
     try {
       const req = this.canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
       if (req && typeof req.catch === 'function') {
@@ -85,7 +116,7 @@ export class InputController {
 
   releasePointerLock(): void {
     this.wasPointerLocked = false;
-    if (document.pointerLockElement === this.canvas) {
+    if (typeof document !== 'undefined' && document.pointerLockElement === this.canvas) {
       try {
         document.exitPointerLock?.();
       } catch {
@@ -94,58 +125,52 @@ export class InputController {
     }
   }
 
-  resetLook(id?: FighterId): void {
-    const ids: FighterId[] = id ? [id] : ['p1', 'p2'];
-    for (const fid of ids) {
-      this.look[fid] = { yaw: 0, pitch: -0.02 };
-      this.cb.onLookUpdate(fid, 0, -0.02);
-    }
+  resetLook(): void {
+    this.look = { yaw: 0, pitch: -0.02 };
+    this.cb.onLookUpdate(0, -0.02);
   }
 
-  private clampAndEmitLook(id: FighterId): void {
-    const l = this.look[id];
-    l.yaw = Math.max(-MAX_LOOK_YAW, Math.min(MAX_LOOK_YAW, l.yaw));
-    l.pitch = Math.max(MIN_LOOK_PITCH, Math.min(MAX_LOOK_PITCH, l.pitch));
-    this.cb.onLookUpdate(id, l.yaw, l.pitch);
+  setLook(yaw: number, pitch = -0.02): void {
+    this.look.yaw = normalizeAngle(yaw);
+    this.look.pitch = Math.max(MIN_LOOK_PITCH, Math.min(MAX_LOOK_PITCH, pitch));
+    this.cb.onLookUpdate(this.look.yaw, this.look.pitch);
+  }
+
+  private clampAndEmitLook(): void {
+    this.look.yaw = normalizeAngle(this.look.yaw);
+    this.look.pitch = Math.max(MIN_LOOK_PITCH, Math.min(MAX_LOOK_PITCH, this.look.pitch));
+    this.cb.onLookUpdate(this.look.yaw, this.look.pitch);
   }
 
   private bindPointerLock(): void {
-    document.addEventListener('pointerlockchange', () => {
+    if (typeof document === 'undefined') return;
+
+    this.listen(document, 'pointerlockchange', () => {
       const locked = document.pointerLockElement === this.canvas;
+      // Browser pointer-lock transitions can swallow pending pointerup events -> never leave LMB/RMB stuck held!
+      if (this.lmbHeld || this.rmbHeld) {
+        this.lmbHeld = false;
+        this.rmbHeld = false;
+        this.emitAttackHold();
+      }
       if (locked) {
         this.wasPointerLocked = true;
         this.lockGameKeysIfFullscreen();
       } else if (this.wasPointerLocked) {
         this.wasPointerLocked = false;
         this.unlockGameKeys();
-        // Just like CS2: pressing ESC exits Pointer Lock and automatically pauses the game!
         if (this.cb.isPlaying()) {
           this.cb.onPointerLockLost();
         }
       }
     });
 
-    // Lock WASD + Ctrl when in Fullscreen so Chrome NEVER closes the tab on Ctrl+W!
-    document.addEventListener('fullscreenchange', () => {
+    this.listen(document, 'fullscreenchange', () => {
       if (document.fullscreenElement) {
         this.lockGameKeysIfFullscreen();
       } else {
         this.unlockGameKeys();
       }
-    });
-
-    // Safety guard outside Fullscreen: prevent accidental Ctrl+W from silently closing the active match!
-    window.addEventListener('beforeunload', (e) => {
-      if (this.cb.isPlaying()) {
-        e.preventDefault();
-        e.returnValue = '';
-      }
-    });
-
-    // Wire HUD Fullscreen toggle button
-    document.getElementById('btn-fullscreen')?.addEventListener('click', (e) => {
-      e.stopPropagation();
-      this.toggleFullscreen();
     });
   }
 
@@ -184,100 +209,181 @@ export class InputController {
     }
   }
 
-  private emitDodge(id: FighterId): void {
-    const active = this.btnDodge[id] || this.mouseDodge[id] || this.keyDodge[id];
-    this.cb.onDodgeChange(id, active);
-    const btn = document.getElementById(id === 'p1' ? 'btn-dodge-p1' : 'btn-dodge-p2');
-    btn?.classList.toggle('active', active);
+  private emitDodge(): void {
+    const active = this.btnDodge || this.keyDodge;
+    this.cb.onDodgeChange(active);
+    if (typeof document !== 'undefined') {
+      document.getElementById('btn-dodge-p1')?.classList.toggle('active', active);
+    }
   }
 
-  private emitCrouch(id: FighterId): void {
-    const active = this.btnCrouch[id] || this.keyCrouch[id];
-    this.cb.onCrouchChange(id, active);
-    const btn = document.getElementById(id === 'p1' ? 'btn-crouch-p1' : 'btn-crouch-p2');
-    btn?.classList.toggle('active', active);
+  private emitCrouch(): void {
+    const active = this.btnCrouch || this.keyCrouch;
+    this.cb.onCrouchChange(active);
+    if (typeof document !== 'undefined') {
+      document.getElementById('btn-crouch-p1')?.classList.toggle('active', active);
+    }
   }
 
-  private bindActionButtons(): void {
-    const wireHold = (
-      elId: string,
-      fighterId: FighterId,
-      map: Record<FighterId, boolean>,
-      emit: (id: FighterId) => void
-    ) => {
+  private emitAttackHold(): void {
+    const primary = this.lmbHeld || this.btnFire || this.keyFire;
+    const secondary = this.rmbHeld;
+    if (primary !== this.lastPrimaryHeld || secondary !== this.lastSecondaryHeld) {
+      this.lastPrimaryHeld = primary;
+      this.lastSecondaryHeld = secondary;
+      this.cb.onAttackHoldChange?.(primary, secondary);
+    }
+  }
+
+  private bindTouchControls(): void {
+    if (typeof document === 'undefined') return;
+
+    const wireHold = (elId: string, setVal: (active: boolean) => void, emit: () => void) => {
       const btn = document.getElementById(elId);
       if (!btn) return;
       const start = (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
         this.cb.onUnlockAudio();
-        map[fighterId] = true;
-        emit(fighterId);
+        setVal(true);
+        emit();
       };
       const end = (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
-        map[fighterId] = false;
-        emit(fighterId);
+        setVal(false);
+        emit();
       };
-      btn.addEventListener('pointerdown', start);
-      btn.addEventListener('pointerup', end);
-      btn.addEventListener('pointercancel', end);
-      btn.addEventListener('pointerleave', end);
+      this.listen(btn, 'pointerdown', start);
+      this.listen(btn, 'pointerup', end);
+      this.listen(btn, 'pointercancel', end);
+      this.listen(btn, 'pointerleave', end);
     };
 
-    const wireJump = (elId: string, fighterId: FighterId) => {
-      const btn = document.getElementById(elId);
-      if (!btn) return;
-      btn.addEventListener('pointerdown', (e) => {
+    wireHold(
+      'btn-dodge-p1',
+      (v) => {
+        this.btnDodge = v;
+      },
+      () => this.emitDodge()
+    );
+    wireHold(
+      'btn-crouch-p1',
+      (v) => {
+        this.btnCrouch = v;
+      },
+      () => this.emitCrouch()
+    );
+
+    const jumpBtn = document.getElementById('btn-jump-p1');
+    if (jumpBtn) {
+      this.listen(jumpBtn, 'pointerdown', (e) => {
         e.preventDefault();
         e.stopPropagation();
         this.cb.onUnlockAudio();
         if (this.cb.isPlaying()) {
-          btn.classList.add('active');
-          this.cb.onJump(fighterId);
-          setTimeout(() => btn.classList.remove('active'), 140);
+          jumpBtn.classList.add('active');
+          this.cb.onJump();
+          setTimeout(() => jumpBtn.classList.remove('active'), 140);
         }
       });
-    };
+    }
 
-    wireHold('btn-dodge-p1', 'p1', this.btnDodge, (id) => this.emitDodge(id));
-    wireHold('btn-dodge-p2', 'p2', this.btnDodge, (id) => this.emitDodge(id));
-    wireHold('btn-crouch-p1', 'p1', this.btnCrouch, (id) => this.emitCrouch(id));
-    wireHold('btn-crouch-p2', 'p2', this.btnCrouch, (id) => this.emitCrouch(id));
-    wireJump('btn-jump-p1', 'p1');
-    wireJump('btn-jump-p2', 'p2');
-
-    // Touch-only virtual D-Pad buttons for mobile WASD movement
-    const wireMove = (elId: string, dir: keyof typeof this.touchMove) => {
-      const btn = document.getElementById(elId);
-      if (!btn) return;
-      const set = (active: boolean) => (e: Event) => {
+    // Dedicated Mobile FIRE button (zero accidental shots when dragging to aim!)
+    const fireBtn = document.getElementById('btn-fire-p1');
+    if (fireBtn) {
+      const fireStart = (e: Event) => {
         e.preventDefault();
         e.stopPropagation();
-        if (active) this.cb.onUnlockAudio();
-        this.touchMove[dir] = active;
-        btn.classList.toggle('active', active);
+        this.cb.onUnlockAudio();
+        if (!this.cb.isPlaying()) return;
+        this.btnFire = true;
+        fireBtn.classList.add('active');
+        this.emitAttackHold();
+        this.cb.onThrow(0.9);
       };
-      btn.addEventListener('pointerdown', set(true));
-      btn.addEventListener('pointerup', set(false));
-      btn.addEventListener('pointercancel', set(false));
-      btn.addEventListener('pointerleave', set(false));
-    };
-    wireMove('btn-move-up', 'up');
-    wireMove('btn-move-down', 'down');
-    wireMove('btn-move-left', 'left');
-    wireMove('btn-move-right', 'right');
+      const fireEnd = (e: Event) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.btnFire = false;
+        fireBtn.classList.remove('active');
+        this.emitAttackHold();
+      };
+      this.listen(fireBtn, 'pointerdown', fireStart);
+      this.listen(fireBtn, 'pointerup', fireEnd);
+      this.listen(fireBtn, 'pointercancel', fireEnd);
+      this.listen(fireBtn, 'pointerleave', fireEnd);
+    }
+
+    // Smooth 360° Virtual Thumbstick (replaces broken 32px D-Pad buttons!)
+    const joyBase = document.getElementById('touch-joystick');
+    const joyKnob = document.getElementById('touch-joystick-knob');
+    if (joyBase && joyKnob) {
+      const maxR = 34;
+      const updateStick = (clientX: number, clientY: number) => {
+        const rect = joyBase.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        let dx = clientX - cx;
+        let dy = clientY - cy;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR) {
+          dx = (dx / dist) * maxR;
+          dy = (dy / dist) * maxR;
+        }
+        joyKnob.style.transform = `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px)`;
+        const nx = dx / maxR;
+        const ny = -dy / maxR;
+        const deadzone = 0.14;
+        this.joystickVec.right = Math.abs(nx) < deadzone ? 0 : nx;
+        this.joystickVec.forward = Math.abs(ny) < deadzone ? 0 : ny;
+      };
+
+      const resetStick = () => {
+        this.joystickPointerId = null;
+        this.joystickVec.forward = 0;
+        this.joystickVec.right = 0;
+        joyKnob.style.transform = 'translate(0px, 0px)';
+        joyBase.classList.remove('active');
+      };
+
+      this.listen(joyBase, 'pointerdown', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        this.cb.onUnlockAudio();
+        this.joystickPointerId = e.pointerId;
+        joyBase.setPointerCapture?.(e.pointerId);
+        joyBase.classList.add('active');
+        updateStick(e.clientX, e.clientY);
+      });
+
+      this.listen(joyBase, 'pointermove', (e) => {
+        if (e.pointerId !== this.joystickPointerId) return;
+        e.preventDefault();
+        updateStick(e.clientX, e.clientY);
+      });
+
+      this.listen(joyBase, 'pointerup', (e) => {
+        if (e.pointerId !== this.joystickPointerId) return;
+        resetStick();
+      });
+
+      this.listen(joyBase, 'pointercancel', (e) => {
+        if (e.pointerId !== this.joystickPointerId) return;
+        resetStick();
+      });
+    }
   }
 
   private bindCanvasEvents(): void {
-    const appEl = document.getElementById('app') ?? this.canvas;
-    appEl.addEventListener('contextmenu', (e) => e.preventDefault());
+    const appEl = (typeof document !== 'undefined' ? document.getElementById('app') : null) ?? this.canvas;
+    this.listen(appEl, 'contextmenu', (e) => e.preventDefault());
 
-    this.canvas.addEventListener(
+    this.listen(
+      this.canvas,
       'wheel',
       (e) => {
-        if (!this.cb.isPlaying() || this.cb.getMode() !== 'endless') return;
+        if (!this.cb.isPlaying()) return;
         e.preventDefault();
         const now = performance.now();
         if (now - this.lastWheelTime < 150) return;
@@ -287,30 +393,37 @@ export class InputController {
       { passive: false }
     );
 
-    // CS2 Mouselook (Pointer-Lock raw deltas OR smooth fallback when unlocked)
-    window.addEventListener('mousemove', (e) => {
+    this.listen(window, 'mousemove', (e) => {
       if (!this.cb.isPlaying()) return;
+      // Reconcile hardware mouse button bitmask on every move so a missed pointerup can NEVER stick LMB/RMB!
+      if (typeof e.buttons === 'number') {
+        const lmbDown = (e.buttons & 1) !== 0;
+        const rmbDown = (e.buttons & 2) !== 0;
+        if ((this.lmbHeld && !lmbDown) || (this.rmbHeld && !rmbDown)) {
+          if (!lmbDown) this.lmbHeld = false;
+          if (!rmbDown) this.rmbHeld = false;
+          this.emitAttackHold();
+        }
+      }
       if (document.pointerLockElement === this.canvas) {
-        this.look.p1.yaw += e.movementX * MOUSE_SENS;
-        this.look.p1.pitch -= e.movementY * MOUSE_SENS;
-        this.clampAndEmitLook('p1');
+        const sens = BASE_MOUSE_SENS * this.sensitivity;
+        this.look.yaw += e.movementX * sens;
+        this.look.pitch -= e.movementY * sens;
+        this.clampAndEmitLook();
         return;
       }
 
-      // Smooth cursor-less fallback if browser hasn't locked pointer yet
-      if (this.cb.getMode() === 'endless') {
-        const rect = this.canvas.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
-          const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
-          this.look.p1.yaw = nx * 0.68;
-          this.look.p1.pitch = -ny * 0.34;
-          this.clampAndEmitLook('p1');
-        }
+      const rect = this.canvas.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const nx = Math.max(-1, Math.min(1, ((e.clientX - rect.left) / rect.width) * 2 - 1));
+        const ny = Math.max(-1, Math.min(1, ((e.clientY - rect.top) / rect.height) * 2 - 1));
+        this.look.yaw = nx * Math.PI * 0.85;
+        this.look.pitch = -ny * 0.42;
+        this.clampAndEmitLook();
       }
     });
 
-    this.canvas.addEventListener('pointermove', (e) => {
+    this.listen(this.canvas, 'pointermove', (e) => {
       if (!this.cb.isPlaying()) return;
       const touch = this.touchSessions.get(e.pointerId);
       if (!touch) return;
@@ -321,52 +434,45 @@ export class InputController {
       touch.lastY = e.clientY;
       touch.moved += Math.hypot(dx, dy);
 
-      this.look[touch.fighterId].yaw += dx * TOUCH_SENS;
-      this.look[touch.fighterId].pitch -= dy * TOUCH_SENS;
-      this.clampAndEmitLook(touch.fighterId);
+      const sens = BASE_TOUCH_SENS * this.sensitivity;
+      this.look.yaw += dx * sens;
+      this.look.pitch -= dy * sens;
+      this.clampAndEmitLook();
     });
 
-    this.canvas.addEventListener('pointerdown', (e) => {
+    this.listen(this.canvas, 'pointerdown', (e) => {
       if (!this.cb.isPlaying()) return;
       this.cb.onUnlockAudio();
 
-      const rect = this.canvas.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const mode = this.cb.getMode();
-      const fighterId: FighterId = mode === 'local2p' && sx >= rect.width * 0.5 ? 'p2' : 'p1';
-
-      // Right Mouse Button -> Instant Matrix Backbend Dodge!
       if (e.button === 2) {
         e.preventDefault();
-        this.rmbPointerId = e.pointerId;
-        this.rmbFighter = fighterId;
-        this.mouseDodge[fighterId] = true;
-        this.emitDodge(fighterId);
+        if (e.pointerType === 'mouse' && document.pointerLockElement !== this.canvas) {
+          this.requestPointerLock();
+        }
+        this.rmbHeld = true;
+        this.emitAttackHold();
+        this.cb.onSecondaryAttack?.();
         return;
       }
 
-      // Middle Mouse Button -> CS2 Jump!
       if (e.button === 1) {
         e.preventDefault();
-        this.cb.onJump(fighterId);
+        this.cb.onJump();
         return;
       }
 
       if (e.button !== 0) return;
 
       if (e.pointerType === 'mouse') {
-        // Engage CS2 Pointer Lock automatically on first click if not locked yet!
-        if (mode === 'endless' && document.pointerLockElement !== this.canvas) {
+        if (document.pointerLockElement !== this.canvas) {
           this.requestPointerLock();
         }
-        // Instant crisp pistol shot straight down the center crosshair (hold LMB for rapid fire!)
-        this.lmbHeld[fighterId] = true;
-        this.cb.onThrow(fighterId, 0.9);
+        this.lmbHeld = true;
+        this.emitAttackHold();
+        this.cb.onThrow(0.9);
       } else {
-        // Mobile Touch: drag rotates camera around center crosshair, tap/release fires!
-        this.canvas.setPointerCapture(e.pointerId);
+        this.canvas.setPointerCapture?.(e.pointerId);
         this.touchSessions.set(e.pointerId, {
-          fighterId,
           lastX: e.clientX,
           lastY: e.clientY,
           moved: 0,
@@ -374,74 +480,70 @@ export class InputController {
       }
     });
 
-    const releasePointer = (e: PointerEvent) => {
-      if (e.button === 0) {
-        this.lmbHeld.p1 = false;
-        this.lmbHeld.p2 = false;
-      }
-      if (e.button === 2 || e.pointerId === this.rmbPointerId) {
-        if (this.mouseDodge[this.rmbFighter]) {
-          this.mouseDodge[this.rmbFighter] = false;
-          this.emitDodge(this.rmbFighter);
+    const handlePointerUp = (e: PointerEvent, isCancel: boolean) => {
+      if (isCancel && e.pointerType === 'mouse') {
+        // pointercancel frequently carries button === -1; always clear mouse holds!
+        if (this.lmbHeld || this.rmbHeld) {
+          this.lmbHeld = false;
+          this.rmbHeld = false;
+          this.emitAttackHold();
         }
-        if (e.pointerId === this.rmbPointerId) this.rmbPointerId = null;
-        if (e.button === 2) return;
+      }
+      if (e.button === 0) {
+        this.lmbHeld = false;
+        this.emitAttackHold();
+      }
+      if (e.button === 2) {
+        this.rmbHeld = false;
+        this.emitAttackHold();
+        return;
       }
 
       const touch = this.touchSessions.get(e.pointerId);
       if (!touch) return;
       this.touchSessions.delete(e.pointerId);
-      if (this.cb.isPlaying()) {
-        this.cb.onThrow(touch.fighterId, 0.9);
+
+      // Dragging to aim NEVER wastes ammo, and OS pointercancel NEVER fires!
+      // Only a crisp deliberate stationary tap (< 10px) fires as a quick-tap convenience.
+      if (!isCancel && touch.moved < TAP_MAX_MOVE_PX && this.cb.isPlaying()) {
+        this.cb.onThrow(0.9, false);
       }
     };
 
-    this.canvas.addEventListener('pointerup', releasePointer);
-    this.canvas.addEventListener('pointercancel', releasePointer);
-    window.addEventListener('pointerup', (e) => {
-      if (e.button === 0) {
-        this.lmbHeld.p1 = false;
-        this.lmbHeld.p2 = false;
+    const clearMouseBtn = (button: number) => {
+      if (button === 0 && this.lmbHeld) {
+        this.lmbHeld = false;
+        this.emitAttackHold();
       }
-      if (e.button === 2 && (this.mouseDodge.p1 || this.mouseDodge.p2)) {
-        this.mouseDodge.p1 = false;
-        this.mouseDodge.p2 = false;
-        this.rmbPointerId = null;
-        this.emitDodge('p1');
-        this.emitDodge('p2');
+      if (button === 2 && this.rmbHeld) {
+        this.rmbHeld = false;
+        this.emitAttackHold();
       }
-    });
+    };
+
+    this.listen(this.canvas, 'pointerup', (e) => handlePointerUp(e, false));
+    this.listen(this.canvas, 'pointercancel', (e) => handlePointerUp(e, true));
+    this.listen(window, 'pointerup', (e) => clearMouseBtn(e.button));
+    this.listen(window, 'mouseup', (e) => clearMouseBtn(e.button));
   }
 
-  private isP1DodgeKey(code: string, mode: GameMode): boolean {
-    return code === 'ShiftLeft' || (mode === 'endless' && code === 'ShiftRight');
-  }
-  private isP1CrouchKey(code: string, mode: GameMode): boolean {
-    return (
-      code === 'KeyC' ||
-      code === 'ControlLeft' ||
-      code === 'AltLeft' ||
-      (mode === 'endless' && code === 'ControlRight')
-    );
-  }
-  private isP1FireKey(code: string, mode: GameMode): boolean {
-    return code === 'KeyF' || (mode === 'endless' && (code === 'Enter' || code === 'KeyJ'));
+  private isDodgeKey(code: string): boolean {
+    return code === 'ShiftLeft' || code === 'ShiftRight';
   }
 
-  private isP2DodgeKey(code: string, mode: GameMode): boolean {
-    return mode === 'local2p' && code === 'ShiftRight';
+  private isCrouchKey(code: string): boolean {
+    return code === 'KeyC' || code === 'ControlLeft' || code === 'ControlRight';
   }
-  private isP2CrouchKey(code: string, mode: GameMode): boolean {
-    return mode === 'local2p' && (code === 'ControlRight' || code === 'Period');
-  }
-  private isP2FireKey(code: string, mode: GameMode): boolean {
-    return mode === 'local2p' && (code === 'Enter' || code === 'NumpadEnter');
+
+  private isFireKey(code: string): boolean {
+    return code === 'Enter' || code === 'KeyJ';
   }
 
   private bindKeyboardEvents(): void {
-    window.addEventListener('keydown', (e) => {
+    this.listen(window, 'keydown', (e) => {
+      // Fix: ESC / P toggles BOTH pause AND unpause!
       if (e.code === 'Escape' || e.code === 'KeyP') {
-        if (this.cb.isPlaying()) {
+        if (this.cb.isPlaying() || this.cb.isPaused()) {
           e.preventDefault();
           this.cb.onTogglePause();
         }
@@ -451,12 +553,8 @@ export class InputController {
       if (!this.cb.isPlaying()) return;
       this.cb.onUnlockAudio();
 
-      const mode = this.cb.getMode();
-      // Block browser shortcuts (Ctrl+D bookmark star, Ctrl+S save, Ctrl+A select-all, Ctrl+F find, Alt/Tab/Space/Arrows)
-      // so crouching with Ctrl while moving with WASD never triggers browser popups!
       if (
         e.ctrlKey ||
-        e.altKey ||
         e.code === 'Space' ||
         e.code === 'Tab' ||
         e.code === 'ControlLeft' ||
@@ -476,132 +574,113 @@ export class InputController {
       if (e.code === 'Digit2') this.cb.onSelectWeaponIndex(1);
       if (e.code === 'Digit3') this.cb.onSelectWeaponIndex(2);
       if (e.code === 'Digit4') this.cb.onSelectWeaponIndex(3);
-      if (e.code === 'KeyQ' && mode === 'endless') this.cb.onCycleWeapon(1);
+      if (!isRepeat && e.code === 'KeyQ') {
+        if (this.cb.onQuickSwitch) this.cb.onQuickSwitch();
+        else this.cb.onCycleWeapon(1);
+      }
+      if (!isRepeat && e.code === 'KeyR') this.cb.onReload?.();
+      if (!isRepeat && e.code === 'KeyL') this.cb.onRequestLaserAd();
 
-      if (!isRepeat && e.code === 'Space') this.cb.onJump('p1');
-      if (!isRepeat && mode === 'local2p' && (e.code === 'Slash' || e.code === 'Numpad0')) this.cb.onJump('p2');
+      if (!isRepeat && e.code === 'Space') this.cb.onJump();
 
-      if (this.isP1CrouchKey(e.code, mode)) {
-        this.keyCrouch.p1 = true;
-        this.emitCrouch('p1');
+      if (this.isCrouchKey(e.code)) {
+        this.keyCrouch = true;
+        this.emitCrouch();
       }
-      if (this.isP2CrouchKey(e.code, mode)) {
-        this.keyCrouch.p2 = true;
-        this.emitCrouch('p2');
+      if (this.isDodgeKey(e.code)) {
+        this.keyDodge = true;
+        this.emitDodge();
       }
-
-      if (this.isP1DodgeKey(e.code, mode)) {
-        this.keyDodge.p1 = true;
-        this.emitDodge('p1');
-      }
-      if (this.isP2DodgeKey(e.code, mode)) {
-        this.keyDodge.p2 = true;
-        this.emitDodge('p2');
-      }
-
-      if (!isRepeat && this.isP1FireKey(e.code, mode)) {
-        this.cb.onThrow('p1', 0.9);
-      }
-      if (!isRepeat && this.isP2FireKey(e.code, mode)) {
-        this.cb.onThrow('p2', 0.9);
+      if (!isRepeat && this.isFireKey(e.code)) {
+        this.keyFire = true;
+        this.emitAttackHold();
+        this.cb.onThrow(0.9);
       }
     });
 
-    window.addEventListener('keyup', (e) => {
+    this.listen(window, 'keyup', (e) => {
       this.keys.delete(e.code);
-      const mode = this.cb.getMode();
 
-      const p1DodgeHeld = Array.from(this.keys).some((k) => this.isP1DodgeKey(k, mode));
-      if (this.keyDodge.p1 !== p1DodgeHeld) {
-        this.keyDodge.p1 = p1DodgeHeld;
-        this.emitDodge('p1');
-      }
-      const p2DodgeHeld = Array.from(this.keys).some((k) => this.isP2DodgeKey(k, mode));
-      if (this.keyDodge.p2 !== p2DodgeHeld) {
-        this.keyDodge.p2 = p2DodgeHeld;
-        this.emitDodge('p2');
+      const dodgeHeld = Array.from(this.keys).some((k) => this.isDodgeKey(k));
+      if (this.keyDodge !== dodgeHeld) {
+        this.keyDodge = dodgeHeld;
+        this.emitDodge();
       }
 
-      const p1CrouchHeld = Array.from(this.keys).some((k) => this.isP1CrouchKey(k, mode));
-      if (this.keyCrouch.p1 !== p1CrouchHeld) {
-        this.keyCrouch.p1 = p1CrouchHeld;
-        this.emitCrouch('p1');
+      const crouchHeld = Array.from(this.keys).some((k) => this.isCrouchKey(k));
+      if (this.keyCrouch !== crouchHeld) {
+        this.keyCrouch = crouchHeld;
+        this.emitCrouch();
       }
-      const p2CrouchHeld = Array.from(this.keys).some((k) => this.isP2CrouchKey(k, mode));
-      if (this.keyCrouch.p2 !== p2CrouchHeld) {
-        this.keyCrouch.p2 = p2CrouchHeld;
-        this.emitCrouch('p2');
+
+      const fireHeld = Array.from(this.keys).some((k) => this.isFireKey(k));
+      if (this.keyFire !== fireHeld) {
+        this.keyFire = fireHeld;
+        this.emitAttackHold();
       }
     });
 
-    window.addEventListener('blur', () => this.resetAll());
+    this.listen(window, 'blur', () => this.resetAll());
   }
 
   update(dt: number): void {
     if (!this.cb.isPlaying()) return;
-    const mode = this.cb.getMode();
-    const turnRate = 0.78;
+    const turnRate = 1.85 * this.sensitivity;
 
-    // 1. CS2 WASD Movement for P1 (plus Mobile Touch D-Pad)
-    const p1Fwd =
-      (this.keys.has('KeyW') || this.touchMove.up ? 1 : 0) -
-      (this.keys.has('KeyS') || this.touchMove.down ? 1 : 0);
-    const p1Right =
-      (this.keys.has('KeyD') || this.touchMove.right ? 1 : 0) -
-      (this.keys.has('KeyA') || this.touchMove.left ? 1 : 0);
-    this.cb.onMoveInput('p1', p1Fwd, p1Right);
+    const keyFwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+    const keyRight = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+    const fwd = keyFwd !== 0 ? keyFwd : this.joystickVec.forward;
+    const right = keyRight !== 0 ? keyRight : this.joystickVec.right;
+    this.cb.onMoveInput(fwd, right);
 
-    if (mode === 'endless') {
-      // Keyboard-only fallback: Arrow keys rotate CS2 camera while WASD walks!
-      let yawDelta = 0;
-      let pitchDelta = 0;
-      if (this.keys.has('ArrowLeft')) yawDelta -= 1;
-      if (this.keys.has('ArrowRight')) yawDelta += 1;
-      if (this.keys.has('ArrowUp')) pitchDelta += 1;
-      if (this.keys.has('ArrowDown')) pitchDelta -= 1;
-      if (yawDelta !== 0 || pitchDelta !== 0) {
-        this.look.p1.yaw += yawDelta * turnRate * dt;
-        this.look.p1.pitch += pitchDelta * turnRate * dt;
-        this.clampAndEmitLook('p1');
-      }
-    } else {
-      // 1v1 Local Split-Screen: Arrows move P2 (WASD moves P1)
-      const p2Fwd = (this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('ArrowDown') ? 1 : 0);
-      const p2Right = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0);
-      this.cb.onMoveInput('p2', p2Fwd, p2Right);
+    let yawDelta = 0;
+    let pitchDelta = 0;
+    if (this.keys.has('ArrowLeft')) yawDelta -= 1;
+    if (this.keys.has('ArrowRight')) yawDelta += 1;
+    if (this.keys.has('ArrowUp')) pitchDelta += 1;
+    if (this.keys.has('ArrowDown')) pitchDelta -= 1;
+    if (yawDelta !== 0 || pitchDelta !== 0) {
+      this.look.yaw += yawDelta * turnRate * dt;
+      this.look.pitch += pitchDelta * turnRate * dt;
+      this.clampAndEmitLook();
     }
 
-    // Hold-to-fire rapid pistol cadence (LMB or Fire key held)
-    if (this.lmbHeld.p1 || Array.from(this.keys).some((k) => this.isP1FireKey(k, mode))) {
-      this.cb.onThrow('p1', 0.9);
-    }
-    if (mode === 'local2p' && (this.lmbHeld.p2 || Array.from(this.keys).some((k) => this.isP2FireKey(k, mode)))) {
-      this.cb.onThrow('p2', 0.9);
+    if (this.lmbHeld || this.btnFire || Array.from(this.keys).some((k) => this.isFireKey(k))) {
+      this.cb.onThrow(0.9, true);
+    } else if (this.rmbHeld) {
+      this.cb.onSecondaryAttack?.(true);
     }
   }
 
   resetAll(): void {
     this.touchSessions.clear();
     this.keys.clear();
-    this.lmbHeld.p1 = false;
-    this.lmbHeld.p2 = false;
-    this.touchMove = { up: false, down: false, left: false, right: false };
-    this.cb.onMoveInput('p1', 0, 0);
-    this.cb.onMoveInput('p2', 0, 0);
-    this.btnDodge.p1 = false;
-    this.btnDodge.p2 = false;
-    this.mouseDodge.p1 = false;
-    this.mouseDodge.p2 = false;
-    this.keyDodge.p1 = false;
-    this.keyDodge.p2 = false;
-    this.btnCrouch.p1 = false;
-    this.btnCrouch.p2 = false;
-    this.keyCrouch.p1 = false;
-    this.keyCrouch.p2 = false;
-    this.rmbPointerId = null;
-    this.emitDodge('p1');
-    this.emitDodge('p2');
-    this.emitCrouch('p1');
-    this.emitCrouch('p2');
+    this.lmbHeld = false;
+    this.rmbHeld = false;
+    this.btnFire = false;
+    this.keyFire = false;
+    this.emitAttackHold();
+    this.joystickPointerId = null;
+    this.joystickVec = { forward: 0, right: 0 };
+    if (typeof document !== 'undefined') {
+      const knob = document.getElementById('touch-joystick-knob');
+      if (knob) knob.style.transform = 'translate(0px, 0px)';
+      document.getElementById('touch-joystick')?.classList.remove('active');
+      document.getElementById('btn-fire-p1')?.classList.remove('active');
+    }
+    this.cb.onMoveInput(0, 0);
+    this.btnDodge = false;
+    this.keyDodge = false;
+    this.btnCrouch = false;
+    this.keyCrouch = false;
+    this.emitDodge();
+    this.emitCrouch();
+  }
+
+  dispose(): void {
+    this.releasePointerLock();
+    this.unlockGameKeys();
+    for (const fn of this.cleanups) fn();
+    this.cleanups = [];
   }
 }

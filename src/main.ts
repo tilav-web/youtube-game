@@ -1,5 +1,5 @@
 import './styles.css';
-import { MatrixSpearEngine } from './game/engine';
+import { MatrixDuelEngine } from './game/engine';
 import { createPlatformSDK } from './sdk/platform';
 
 async function bootstrap(): Promise<void> {
@@ -9,7 +9,7 @@ async function bootstrap(): Promise<void> {
   }
 
   const sdk = createPlatformSDK();
-  const engine = new MatrixSpearEngine(canvas, sdk);
+  const engine = new MatrixDuelEngine(canvas, sdk);
   await engine.boot();
 }
 

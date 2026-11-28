@@ -1,6 +1,6 @@
-import type { FighterState, Vec3 } from './types';
+import type { FighterState, ObstacleEntity, Vec3 } from './types';
 
-export const BRIDGE_HALF_WIDTH = 7.2; // meters (-7.2m .. +7.2m wide tactical cyber-arena!)
+export const BRIDGE_HALF_WIDTH = 38; // Wide 76m x 76m 3-lane CS2 arena half-width
 
 export interface ViewportRect {
   x: number;
@@ -25,17 +25,9 @@ export interface Camera3DState {
   fovScale: number;
   shakeX: number;
   shakeY: number;
-  thirdPersonBlend: number; // 0 = CS2 First-Person, 1 = Matrix 3rd-Person 3/4 view!
+  thirdPersonBlend: number; // 0 = CS2 First-Person, 1 = Matrix 3rd-Person 3/4 view
 }
 
-/**
- * Hybrid CS2 First-Person + Cinematic 3rd-Person Matrix Camera:
- * - Normal gameplay (thirdPersonBlend = 0): True CS2 First-Person from avatar eye-level!
- *   Crouching lowers the camera directly; jumping lifts the camera with a crisp CS2 landing dip.
- * - Matrix Dodge active (thirdPersonBlend -> 1): Camera smoothly swings out to a dramatic
- *   3/4 3rd-Person angle so you watch your armored Matrix agent bend 82° back in Bullet-Time!
- * - Main Menu demo: stays in 3rd-Person wide view so both armored agents are visible.
- */
 export class Camera {
   width = 1280;
   height = 720;
@@ -44,25 +36,24 @@ export class Camera {
   shakeMag = 0;
   shakeX = 0;
   shakeY = 0;
+  reducedMotion = false;
 
-  matrixAngleBlend: Record<'p1' | 'p2', number> = { p1: 0, p2: 0 };
+  matrixAngleBlend = 0;
 
   resize(cssWidth: number, cssHeight: number, dpr: number): void {
     this.width = Math.max(1, cssWidth);
     this.height = Math.max(1, cssHeight);
-    this.dpr = Math.min(1.5, Math.max(1, dpr));
+    this.dpr = Math.min(2, Math.max(1, dpr));
   }
 
   addShake(amount: number): void {
-    this.shakeMag = Math.min(22, Math.max(this.shakeMag, amount));
+    const scaled = this.reducedMotion ? amount * 0.25 : amount;
+    this.shakeMag = Math.min(22, Math.max(this.shakeMag, scaled));
   }
 
-  update(dt: number, p1ThirdPerson: boolean, p2ThirdPerson: boolean): void {
-    // Graceful slow cinematic glide OUT into 3rd-person (2.2), crisp snap BACK into CS2 FPS (14.5)
-    const rate1 = p1ThirdPerson ? 2.2 : 14.5;
-    const rate2 = p2ThirdPerson ? 2.2 : 14.5;
-    this.matrixAngleBlend.p1 += ((p1ThirdPerson ? 1 : 0) - this.matrixAngleBlend.p1) * (1 - Math.exp(-rate1 * dt));
-    this.matrixAngleBlend.p2 += ((p2ThirdPerson ? 1 : 0) - this.matrixAngleBlend.p2) * (1 - Math.exp(-rate2 * dt));
+  update(dt: number, thirdPerson: boolean): void {
+    const rate = thirdPerson ? 2.6 : 14.5;
+    this.matrixAngleBlend += ((thirdPerson ? 1 : 0) - this.matrixAngleBlend) * (1 - Math.exp(-rate * dt));
 
     if (this.shakeMag > 0.2) {
       this.shakeX = (Math.random() * 2 - 1) * this.shakeMag;
@@ -75,22 +66,25 @@ export class Camera {
     }
   }
 
-  /**
-   * Builds live camera for `fighter`:
-   * - `forceThirdPerson = true` (Menu Demo): wide over-the-shoulder showcase.
-   * - Otherwise blends seamlessly between CS2 First-Person (`0`) and 3/4 Matrix View (`1`).
-   */
   buildOverShoulder(
     fighter: FighterState,
     vp: ViewportRect,
     bulletTime = 0,
-    forceThirdPerson = false
+    forceThirdPerson = false,
+    includeRecoil = true,
+    obstacles?: ObstacleEntity[]
   ): Camera3DState {
     const fz = fighter.facingZ;
     const isPortrait = vp.h > vp.w;
-    const blend = forceThirdPerson ? 1 : this.matrixAngleBlend[fighter.id];
+    const blend = forceThirdPerson ? 1 : this.matrixAngleBlend;
 
-    // 1. CS2 First-Person Eye Position (crouch lowers eye cleanly, jump lifts eye, landing dip!)
+    const sinL = Math.sin(fighter.lookYaw);
+    const cosL = Math.cos(fighter.lookYaw);
+    const fwdX = sinL * fz;
+    const fwdZ = cosL * fz;
+    const rightX = cosL * fz;
+    const rightZ = -sinL * fz;
+
     const isAirborne = fighter.jumpY > 0.04;
     const groundedCrouch = isAirborne ? 0 : fighter.crouchProgress;
     const fpsEyeY =
@@ -100,35 +94,81 @@ export class Camera {
       groundedCrouch * 0.62 * fighter.scale -
       fighter.landingDip;
     const fpsPos: Vec3 = {
-      x: fighter.x,
+      x: fighter.x + fwdX * 0.12,
       y: Math.max(0.45, fpsEyeY),
-      z: fighter.z + fz * 0.12,
+      z: fighter.z + fwdZ * 0.12,
     };
 
-    // 2. Cinematic 3rd-Person Side Angle (smooth glide out for BOTH Matrix Shift AND Slow-Mo Death!)
     const orbitArc = forceThirdPerson ? 0 : Math.sin(blend * Math.PI * 0.5) * 0.35;
     const deathZoom = !fighter.alive && !forceThirdPerson ? 0.65 : 0;
-    const tpSide = forceThirdPerson ? (isPortrait ? 0.95 : 1.35) : (isPortrait ? 1.95 : 2.55) + orbitArc + deathZoom * 0.5;
-    const tpBack = forceThirdPerson ? (isPortrait ? 5.6 : 4.8) : (isPortrait ? 4.5 : 4.05) + deathZoom;
-    const tpHeight = fighter.groundY + (forceThirdPerson ? 2.1 : 1.62 + deathZoom * 0.25);
+    const tpSide = forceThirdPerson ? (isPortrait ? 0.95 : 1.35) : (isPortrait ? 1.85 : 2.35) + orbitArc + deathZoom * 0.5;
+    const tpBack = forceThirdPerson ? (isPortrait ? 5.6 : 4.8) : (isPortrait ? 4.3 : 3.85) + deathZoom;
+    const tpHeight = fighter.groundY + (forceThirdPerson ? 2.1 : 1.66 + deathZoom * 0.25);
+    const sideOff = tpSide + fighter.sideLean * 0.35;
     const tpPos: Vec3 = {
-      x: fighter.x + fz * (tpSide + fighter.sideLean * 0.35),
+      x: fighter.x - fwdX * tpBack + rightX * sideOff,
       y: tpHeight,
-      z: fighter.z - fz * tpBack,
+      z: fighter.z - fwdZ * tpBack + rightZ * sideOff,
     };
 
-    // Smoothly interpolate FPS <-> Matrix 3rd-Person
-    const smoothT = blend * blend * (3 - 2 * blend); // smoothstep
-    const pos: Vec3 = {
+    const smoothT = blend * blend * (3 - 2 * blend);
+    let pos: Vec3 = {
       x: fpsPos.x + (tpPos.x - fpsPos.x) * smoothT,
       y: fpsPos.y + (tpPos.y - fpsPos.y) * smoothT,
       z: fpsPos.z + (tpPos.z - fpsPos.z) * smoothT,
     };
 
-    // In CS2 FPS (smoothT = 0), camera rotates directly by (lookYaw, lookPitch)!
-    const tpYaw = forceThirdPerson ? -fz * 0.06 : -fz * 0.36;
-    const yaw = fighter.lookYaw * (1 - smoothT * 0.55) + tpYaw * smoothT;
-    const pitch = fighter.lookPitch * (1 - smoothT * 0.5) + -0.045 * smoothT;
+    // Prevent 3rd-person Matrix camera from clipping behind or inside solid cover walls!
+    if (smoothT > 0.03 && obstacles && obstacles.length > 0) {
+      let bestFrac = 1.0;
+      const dx = pos.x - fpsPos.x;
+      const dy = pos.y - fpsPos.y;
+      const dz = pos.z - fpsPos.z;
+      for (const obs of obstacles) {
+        if (!obs.alive || (obs.kind !== 'cover_full' && obs.kind !== 'cover_half')) continue;
+        const pad = 0.28;
+        const minX = obs.x - obs.width * 0.5 - pad;
+        const maxX = obs.x + obs.width * 0.5 + pad;
+        const minY = obs.y - obs.height * 0.5 - pad;
+        const maxY = obs.y + obs.height * 0.5 + pad;
+        const minZ = obs.z - obs.depth * 0.5 - pad;
+        const maxZ = obs.z + obs.depth * 0.5 + pad;
+
+        let tMin = 0;
+        let tMax = 1;
+        const slab = (o: number, d: number, mn: number, mx: number): boolean => {
+          if (Math.abs(d) < 1e-6) return o >= mn && o <= mx;
+          let t1 = (mn - o) / d;
+          let t2 = (mx - o) / d;
+          if (t1 > t2) {
+            const tmp = t1;
+            t1 = t2;
+            t2 = tmp;
+          }
+          tMin = Math.max(tMin, t1);
+          tMax = Math.min(tMax, t2);
+          return tMin <= tMax;
+        };
+        if (slab(fpsPos.x, dx, minX, maxX) && slab(fpsPos.y, dy, minY, maxY) && slab(fpsPos.z, dz, minZ, maxZ)) {
+          if (tMin > 0.05 && tMin < bestFrac) {
+            bestFrac = Math.max(0.08, tMin - 0.06);
+          }
+        }
+      }
+      if (bestFrac < 1.0) {
+        pos = {
+          x: fpsPos.x + dx * bestFrac,
+          y: fpsPos.y + dy * bestFrac,
+          z: fpsPos.z + dz * bestFrac,
+        };
+      }
+    }
+
+    const tpYawOffset = forceThirdPerson ? -fz * 0.06 : -fz * 0.28;
+    const punchYaw = includeRecoil && !forceThirdPerson ? fighter.recoilYaw * (1 - smoothT * 0.65) : 0;
+    const punchPitch = includeRecoil && !forceThirdPerson ? fighter.recoilPitch * (1 - smoothT * 0.65) : 0;
+    const yaw = fighter.lookYaw + tpYawOffset * smoothT + punchYaw;
+    const pitch = fighter.lookPitch * (1 - smoothT * 0.45) + -0.045 * smoothT + punchPitch;
 
     return {
       pos,
@@ -142,9 +182,6 @@ export class Camera {
     };
   }
 
-  /**
-   * Transforms a world point into camera-local space (+Z forward, +X right, +Y up).
-   */
   worldToCamera(world: Vec3, cam: Camera3DState): Vec3 {
     const dx = (world.x - cam.pos.x) * cam.facingZ;
     const dy = world.y - cam.pos.y;
@@ -183,10 +220,6 @@ export class Camera {
     return this.projectCameraPoint(c, cam, vp);
   }
 
-  /**
-   * Clips a 3D line segment cleanly against the camera near plane (z = near) before projecting,
-   * eliminating all wild/glitched lines when looking left, right, up, or down!
-   */
   projectClippedLine(
     aWorld: Vec3,
     bWorld: Vec3,
@@ -209,16 +242,7 @@ export class Camera {
     return [this.projectCameraPoint(a, cam, vp), this.projectCameraPoint(b, cam, vp)];
   }
 
-  /**
-   * Sutherland-Hodgman 3D near-plane polygon clipper: clips a 3D polygon cleanly against z = near
-   * so the 3D rooftop bridge never distorts or flips into center-screen triangles on mouselook!
-   */
-  projectClippedPolygon(
-    points: Vec3[],
-    cam: Camera3DState,
-    vp: ViewportRect,
-    near = 0.55
-  ): ProjectedPoint[] {
+  projectClippedPolygon(points: Vec3[], cam: Camera3DState, vp: ViewportRect, near = 0.55): ProjectedPoint[] {
     const camPts = points.map((p) => this.worldToCamera(p, cam));
     const clipped: Vec3[] = [];
 
@@ -245,13 +269,7 @@ export class Camera {
     return clipped.map((c) => this.projectCameraPoint(c, cam, vp));
   }
 
-  unprojectCrosshairToTarget(
-    nx: number,
-    ny: number,
-    cam: Camera3DState,
-    vp: ViewportRect,
-    targetZ: number
-  ): Vec3 {
+  getCrosshairRay(nx: number, ny: number, cam: Camera3DState, vp: ViewportRect): { origin: Vec3; dir: Vec3 } {
     const sx = vp.x + (nx * 0.5 + 0.5) * vp.w;
     const sy = vp.y + (ny * 0.5 + 0.5) * vp.h;
     const centerY = vp.y + vp.h * 0.5;
@@ -273,13 +291,28 @@ export class Camera {
     const dirX = dxC * cam.facingZ;
     const dirY = dyC;
     const dirZ = dzC * cam.facingZ;
-
-    const safeDirZ = Math.abs(dirZ) < 0.05 ? 0.05 * cam.facingZ : dirZ;
-    const t = Math.max(4, Math.min(90, (targetZ - cam.pos.z) / safeDirZ));
+    const len = Math.hypot(dirX, dirY, dirZ) || 1;
 
     return {
-      x: cam.pos.x + dirX * t,
-      y: Math.max(0.08, cam.pos.y + dirY * t),
+      origin: { ...cam.pos },
+      dir: { x: dirX / len, y: dirY / len, z: dirZ / len },
+    };
+  }
+
+  unprojectCrosshairToTarget(
+    nx: number,
+    ny: number,
+    cam: Camera3DState,
+    vp: ViewportRect,
+    targetZ: number
+  ): Vec3 {
+    const { origin, dir } = this.getCrosshairRay(nx, ny, cam, vp);
+    const safeDirZ = Math.abs(dir.z) < 0.05 ? 0.05 * cam.facingZ : dir.z;
+    const t = Math.max(4, Math.min(160, (targetZ - origin.z) / safeDirZ));
+
+    return {
+      x: origin.x + dir.x * t,
+      y: Math.max(0.08, origin.y + dir.y * t),
       z: targetZ,
     };
   }
@@ -287,10 +320,10 @@ export class Camera {
   aimAnglesFromSpawnToTarget(spawn: Vec3, target: Vec3, facingZ: 1 | -1): { yaw: number; pitch: number } {
     const dx = (target.x - spawn.x) * facingZ;
     const dy = target.y - spawn.y;
-    const dz = Math.max(1.0, (target.z - spawn.z) * facingZ);
-    const horiz = Math.hypot(dx, dz);
-    const yaw = Math.max(-0.85, Math.min(0.85, Math.atan2(dx, dz)));
-    const pitch = Math.max(-0.34, Math.min(0.76, Math.atan2(dy, horiz)));
+    const dz = (target.z - spawn.z) * facingZ;
+    const horiz = Math.max(0.05, Math.hypot(dx, dz));
+    const yaw = Math.atan2(dx, dz);
+    const pitch = Math.max(-0.58, Math.min(0.76, Math.atan2(dy, horiz)));
     return { yaw, pitch };
   }
 }

@@ -12,8 +12,11 @@ export interface IPlatformSDK {
   sendScore(score: number): Promise<void>;
   saveData(serialized: string): Promise<void>;
   loadData(): Promise<string | null>;
+  supportsInterstitialAds(): boolean;
+  supportsRewardedAds(): boolean;
   showInterstitial(): Promise<void>;
   showRewarded(rewardId: string): Promise<boolean>;
+  dispose(): void;
 }
 
 export interface YTGameGlobal {

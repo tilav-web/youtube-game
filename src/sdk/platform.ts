@@ -1,14 +1,42 @@
 import type { IPlatformSDK, PlatformName } from './types';
 
-const STORAGE_KEY = 'matrix_spear_save_v1';
+export const STORAGE_KEY = 'matrix_spear_save_v1';
 
-class YouTubePlayablesAdapter implements IPlatformSDK {
+export class YouTubePlayablesAdapter implements IPlatformSDK {
   readonly name: PlatformName = 'youtube';
   private firstFrameSent = false;
   private readySent = false;
+  private cleanups: (() => void)[] = [];
+  private pauseCbs: (() => void)[] = [];
+  private resumeCbs: (() => void)[] = [];
+  private lifecyclePaused = false;
+  private visibilityBound = false;
 
   async init(): Promise<void> {
     // ytgame is loaded synchronously via <script src="https://www.youtube.com/game_api/v1">
+  }
+
+  private bindVisibilityOnce(): void {
+    if (this.visibilityBound || typeof document === 'undefined') return;
+    this.visibilityBound = true;
+    const onVis = () => {
+      if (document.hidden) this.emitPause();
+      else this.emitResume();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    this.cleanups.push(() => document.removeEventListener('visibilitychange', onVis));
+  }
+
+  private emitPause(): void {
+    if (this.lifecyclePaused) return;
+    this.lifecyclePaused = true;
+    for (const cb of this.pauseCbs) cb();
+  }
+
+  private emitResume(): void {
+    if (!this.lifecyclePaused) return;
+    this.lifecyclePaused = false;
+    for (const cb of this.resumeCbs) cb();
   }
 
   firstFrameReady(): void {
@@ -41,32 +69,33 @@ class YouTubePlayablesAdapter implements IPlatformSDK {
 
   onAudioChange(cb: (enabled: boolean) => void): void {
     try {
-      window.ytgame?.system?.onAudioEnabledChange(cb);
+      const unsub = window.ytgame?.system?.onAudioEnabledChange(cb);
+      if (typeof unsub === 'function') this.cleanups.push(unsub);
     } catch {
       // Ignore in local test
     }
   }
 
   onPause(cb: () => void): void {
+    this.pauseCbs.push(cb);
+    this.bindVisibilityOnce();
     try {
-      window.ytgame?.system?.onPause(cb);
+      const unsub = window.ytgame?.system?.onPause(() => this.emitPause());
+      if (typeof unsub === 'function') this.cleanups.push(unsub);
     } catch {
       // Ignore
     }
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) cb();
-    });
   }
 
   onResume(cb: () => void): void {
+    this.resumeCbs.push(cb);
+    this.bindVisibilityOnce();
     try {
-      window.ytgame?.system?.onResume(cb);
+      const unsub = window.ytgame?.system?.onResume(() => this.emitResume());
+      if (typeof unsub === 'function') this.cleanups.push(unsub);
     } catch {
       // Ignore
     }
-    document.addEventListener('visibilitychange', () => {
-      if (!document.hidden) cb();
-    });
   }
 
   async sendScore(score: number): Promise<void> {
@@ -104,31 +133,63 @@ class YouTubePlayablesAdapter implements IPlatformSDK {
     }
   }
 
+  supportsInterstitialAds(): boolean {
+    return typeof window !== 'undefined' && typeof window.ytgame?.ads?.requestInterstitialAd === 'function';
+  }
+
+  supportsRewardedAds(): boolean {
+    return typeof window !== 'undefined' && typeof window.ytgame?.ads?.requestRewardedAd === 'function';
+  }
+
   async showInterstitial(): Promise<void> {
+    if (!this.supportsInterstitialAds()) return;
     try {
       await window.ytgame?.ads?.requestInterstitialAd();
     } catch {
-      // Ad unavailable or not enrolled in pilot yet — continue smoothly
+      // Ad unavailable — continue smoothly
     }
   }
 
   async showRewarded(rewardId: string): Promise<boolean> {
+    if (!this.supportsRewardedAds()) return false;
     try {
-      if (!window.ytgame?.ads?.requestRewardedAd) return false;
-      const result = await window.ytgame.ads.requestRewardedAd(rewardId);
+      const result = await window.ytgame!.ads!.requestRewardedAd(rewardId);
       if (result && typeof result === 'object' && 'rewardGranted' in result) {
-        return Boolean((result as { rewardGranted?: boolean }).rewardGranted);
+        return (result as { rewardGranted?: unknown }).rewardGranted === true;
       }
-      return true;
+      return false;
     } catch {
       return false;
     }
   }
+
+  dispose(): void {
+    for (const fn of this.cleanups) {
+      try {
+        fn();
+      } catch {
+        // Ignore cleanup errors
+      }
+    }
+    this.cleanups = [];
+    this.pauseCbs = [];
+    this.resumeCbs = [];
+    this.visibilityBound = false;
+  }
 }
 
-class PlaygamaBridgeAdapter implements IPlatformSDK {
+export class PlaygamaBridgeAdapter implements IPlatformSDK {
   readonly name: PlatformName = 'playgama';
   private audioEnabled = true;
+  private cleanups: (() => void)[] = [];
+  private pauseCbs: (() => void)[] = [];
+  private resumeCbs: (() => void)[] = [];
+  private lifecyclePaused = false;
+  private visibilityBound = false;
+  private rewardedListenerBound = false;
+  private interstitialListenerBound = false;
+  private activeRewardedHandler: ((state: string) => void) | null = null;
+  private activeInterstitialHandler: ((state: string) => void) | null = null;
 
   async init(): Promise<void> {
     try {
@@ -138,8 +199,36 @@ class PlaygamaBridgeAdapter implements IPlatformSDK {
     }
   }
 
+  private bindVisibilityOnce(): void {
+    if (this.visibilityBound) return;
+    this.visibilityBound = true;
+    window.bridge?.game?.on?.('visibility_state_changed', (state) => {
+      if (state === 'hidden') this.emitPause();
+      else if (state === 'visible') this.emitResume();
+    });
+    if (typeof document !== 'undefined') {
+      const onVis = () => {
+        if (document.hidden) this.emitPause();
+        else this.emitResume();
+      };
+      document.addEventListener('visibilitychange', onVis);
+      this.cleanups.push(() => document.removeEventListener('visibilitychange', onVis));
+    }
+  }
+
+  private emitPause(): void {
+    if (this.lifecyclePaused) return;
+    this.lifecyclePaused = true;
+    for (const cb of this.pauseCbs) cb();
+  }
+
+  private emitResume(): void {
+    if (!this.lifecyclePaused) return;
+    this.lifecyclePaused = false;
+    for (const cb of this.resumeCbs) cb();
+  }
+
   firstFrameReady(): void {
-    // Also notify ytgame if Playgama runs inside YouTube Playables
     try {
       window.ytgame?.game?.firstFrameReady();
     } catch {
@@ -162,28 +251,24 @@ class PlaygamaBridgeAdapter implements IPlatformSDK {
 
   onAudioChange(cb: (enabled: boolean) => void): void {
     try {
-      window.ytgame?.system?.onAudioEnabledChange((en) => {
+      const unsub = window.ytgame?.system?.onAudioEnabledChange((en) => {
         this.audioEnabled = en;
         cb(en);
       });
+      if (typeof unsub === 'function') this.cleanups.push(unsub);
     } catch {
       // Ignore
     }
   }
 
   onPause(cb: () => void): void {
-    window.bridge?.game?.on?.('visibility_state_changed', (state) => {
-      if (state === 'hidden') cb();
-    });
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) cb();
-    });
+    this.pauseCbs.push(cb);
+    this.bindVisibilityOnce();
   }
 
   onResume(cb: () => void): void {
-    window.bridge?.game?.on?.('visibility_state_changed', (state) => {
-      if (state === 'visible') cb();
-    });
+    this.resumeCbs.push(cb);
+    this.bindVisibilityOnce();
   }
 
   async sendScore(score: number): Promise<void> {
@@ -220,54 +305,138 @@ class PlaygamaBridgeAdapter implements IPlatformSDK {
     }
   }
 
+  supportsInterstitialAds(): boolean {
+    return typeof window !== 'undefined' && typeof window.bridge?.advertisement?.showInterstitial === 'function';
+  }
+
+  supportsRewardedAds(): boolean {
+    return typeof window !== 'undefined' && typeof window.bridge?.advertisement?.showRewarded === 'function';
+  }
+
   async showInterstitial(): Promise<void> {
-    try {
-      window.bridge?.advertisement?.showInterstitial?.();
-    } catch {
-      // Ignore
-    }
+    if (!this.supportsInterstitialAds()) return;
+    return new Promise((resolve) => {
+      try {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          this.activeInterstitialHandler = null;
+          clearTimeout(timer);
+          resolve();
+        };
+        const timer = setTimeout(finish, 15000);
+
+        if (window.bridge?.advertisement?.on) {
+          if (!this.interstitialListenerBound) {
+            this.interstitialListenerBound = true;
+            window.bridge.advertisement.on('interstitial_state_changed', (state) => {
+              this.activeInterstitialHandler?.(state);
+            });
+          }
+          this.activeInterstitialHandler = (state) => {
+            if (state === 'closed' || state === 'failed') finish();
+          };
+          window.bridge.advertisement.showInterstitial!();
+        } else {
+          window.bridge?.advertisement?.showInterstitial?.();
+          finish();
+        }
+      } catch {
+        resolve();
+      }
+    });
   }
 
   async showRewarded(_rewardId: string): Promise<boolean> {
+    if (!this.supportsRewardedAds()) return false;
     return new Promise((resolve) => {
       try {
-        if (!window.bridge?.advertisement?.showRewarded) {
-          resolve(false);
-          return;
-        }
         let settled = false;
         const finish = (ok: boolean) => {
-          if (!settled) {
-            settled = true;
-            resolve(ok);
-          }
+          if (settled) return;
+          settled = true;
+          this.activeRewardedHandler = null;
+          clearTimeout(timer);
+          resolve(ok);
         };
-        window.bridge.advertisement.on?.('rewarded_state_changed', (state) => {
+        // 45s timeout so standard 30s rewarded video ads never prematurely fail
+        const timer = setTimeout(() => finish(false), 45000);
+
+        if (!this.rewardedListenerBound) {
+          this.rewardedListenerBound = true;
+          window.bridge?.advertisement?.on?.('rewarded_state_changed', (state) => {
+            this.activeRewardedHandler?.(state);
+          });
+        }
+        this.activeRewardedHandler = (state) => {
           if (state === 'rewarded') finish(true);
           else if (state === 'closed' || state === 'failed') finish(false);
-        });
-        window.bridge.advertisement.showRewarded();
-        setTimeout(() => finish(false), 15000);
+        };
+        window.bridge!.advertisement!.showRewarded!();
       } catch {
         resolve(false);
       }
     });
   }
+
+  dispose(): void {
+    this.activeRewardedHandler = null;
+    this.activeInterstitialHandler = null;
+    for (const fn of this.cleanups) {
+      try {
+        fn();
+      } catch {
+        // Ignore
+      }
+    }
+    this.cleanups = [];
+    this.pauseCbs = [];
+    this.resumeCbs = [];
+    this.visibilityBound = false;
+  }
 }
 
-class LocalMockAdapter implements IPlatformSDK {
+export class LocalMockAdapter implements IPlatformSDK {
   readonly name: PlatformName = 'local';
   private firstFrameSent = false;
   private readySent = false;
+  private cleanups: (() => void)[] = [];
+  private pauseCbs: (() => void)[] = [];
+  private resumeCbs: (() => void)[] = [];
+  private lifecyclePaused = false;
+  private visibilityBound = false;
 
   async init(): Promise<void> {
     // No external initialization required
   }
 
+  private bindVisibilityOnce(): void {
+    if (this.visibilityBound || typeof document === 'undefined') return;
+    this.visibilityBound = true;
+    const onVis = () => {
+      if (document.hidden) this.emitPause();
+      else this.emitResume();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    this.cleanups.push(() => document.removeEventListener('visibilitychange', onVis));
+  }
+
+  private emitPause(): void {
+    if (this.lifecyclePaused) return;
+    this.lifecyclePaused = true;
+    for (const cb of this.pauseCbs) cb();
+  }
+
+  private emitResume(): void {
+    if (!this.lifecyclePaused) return;
+    this.lifecyclePaused = false;
+    for (const cb of this.resumeCbs) cb();
+  }
+
   firstFrameReady(): void {
     if (this.firstFrameSent) return;
     this.firstFrameSent = true;
-    // Still forward to ytgame so YouTube Playables Test Suite detects lifecycle hooks locally
     try {
       window.ytgame?.game?.firstFrameReady();
     } catch {
@@ -295,26 +464,30 @@ class LocalMockAdapter implements IPlatformSDK {
 
   onAudioChange(cb: (enabled: boolean) => void): void {
     try {
-      window.ytgame?.system?.onAudioEnabledChange(cb);
+      const unsub = window.ytgame?.system?.onAudioEnabledChange(cb);
+      if (typeof unsub === 'function') this.cleanups.push(unsub);
     } catch {
       // Ignore
     }
   }
 
   onPause(cb: () => void): void {
+    this.pauseCbs.push(cb);
+    this.bindVisibilityOnce();
     try {
-      window.ytgame?.system?.onPause(cb);
+      const unsub = window.ytgame?.system?.onPause(() => this.emitPause());
+      if (typeof unsub === 'function') this.cleanups.push(unsub);
     } catch {
       // Ignore
     }
-    document.addEventListener('visibilitychange', () => {
-      if (document.hidden) cb();
-    });
   }
 
   onResume(cb: () => void): void {
+    this.resumeCbs.push(cb);
+    this.bindVisibilityOnce();
     try {
-      window.ytgame?.system?.onResume(cb);
+      const unsub = window.ytgame?.system?.onResume(() => this.emitResume());
+      if (typeof unsub === 'function') this.cleanups.push(unsub);
     } catch {
       // Ignore
     }
@@ -340,11 +513,20 @@ class LocalMockAdapter implements IPlatformSDK {
     }
   }
 
+  supportsInterstitialAds(): boolean {
+    return false;
+  }
+
+  supportsRewardedAds(): boolean {
+    return true;
+  }
+
   async showInterstitial(): Promise<void> {
     // Non-blocking locally
   }
 
   async showRewarded(rewardId: string): Promise<boolean> {
+    if (typeof document === 'undefined') return true;
     const overlay = document.getElementById('mock-ad-overlay');
     const bar = document.getElementById('mock-ad-progress');
     const desc = document.getElementById('mock-ad-desc');
@@ -371,6 +553,20 @@ class LocalMockAdapter implements IPlatformSDK {
       };
       requestAnimationFrame(tick);
     });
+  }
+
+  dispose(): void {
+    for (const fn of this.cleanups) {
+      try {
+        fn();
+      } catch {
+        // Ignore
+      }
+    }
+    this.cleanups = [];
+    this.pauseCbs = [];
+    this.resumeCbs = [];
+    this.visibilityBound = false;
   }
 }
 

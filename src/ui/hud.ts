@@ -1,91 +1,104 @@
-import type { AimStyle, Difficulty, FighterState, GameMode, SaveData, WeaponType } from '../game/types';
+import type { Difficulty, FighterState, GameMode, SaveData, WeaponType } from '../game/types';
 import { SKINS, WEAPON_ORDER, WEAPONS } from '../game/weapons';
 
 export interface HudCallbacks {
   onStartEndless(): void;
-  onStartLocal2P(): void;
+  onStartDuel(): void;
   onResume(): void;
   onPauseClick(): void;
   onRestart(): void;
   onReturnMenu(): void;
   onToggleAudio(): void;
+  onToggleFullscreen(): void;
   onSelectWeapon(weapon: WeaponType): void;
-  onBuyWeaponPack(weapon: WeaponType): void;
-  onBuyOrEquipSkin(skinId: string): void;
-  onChangeAimStyle(style: AimStyle): void;
+  onEquipSkin(skinId: string): void;
   onChangeDifficulty(difficulty: Difficulty): void;
+  onChangeSensitivity(sensitivity: number): void;
+  onChangeVolume(volume: number): void;
   onRequestLaserAd(): void;
   onRequestReviveAd(): void;
-  onRequestDoubleCoinsAd(): void;
 }
 
 const STAMINA_RING_CIRCUMFERENCE = 2 * Math.PI * 44; // ~276.46
 
 const WEAPON_SVGS: Record<WeaponType, string> = {
-  neon: `<svg viewBox="0 0 28 14" class="weapon-ico" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="4" y="4" width="14" height="5" rx="2" fill="currentColor" stroke="none"/><path d="M18 4 C23 4 26 6.5 26 6.5 C26 6.5 23 9 18 9 Z" fill="currentColor" stroke="none"/></svg>`,
+  rifle: `<svg viewBox="0 0 32 14" class="weapon-ico" fill="currentColor"><rect x="2" y="5" width="17" height="3.2" rx="1"/><rect x="19" y="5.6" width="10" height="1.8" rx="0.6"/><rect x="26.5" y="3.2" width="1.5" height="2.6"/><path d="M12.5 8 L15.5 8 L17.2 13 L14.4 13.4 Z"/><path d="M2 5.2 L5.5 5.2 L4.5 10.5 L1.5 9.8 Z"/></svg>`,
+  neon: `<svg viewBox="0 0 28 14" class="weapon-ico" fill="currentColor"><rect x="6" y="3" width="16" height="4.2" rx="1.2"/><path d="M7 7 L11.5 7 L10.2 13 L6 12.6 Z"/><rect x="13" y="7" width="4" height="2.2" rx="0.6" opacity="0.65"/></svg>`,
+  knife: `<svg viewBox="0 0 28 14" class="weapon-ico" fill="currentColor"><path d="M4 9.5 L10 7.5 L11.5 10 L5.2 12 Z"/><path d="M11 6.5 L25 3.5 L21 9 L11.5 9.6 Z"/></svg>`,
+  grenade: `<svg viewBox="0 0 28 14" class="weapon-ico" fill="currentColor"><rect x="12" y="1" width="4" height="2.2" rx="0.6"/><circle cx="10.2" cy="2.6" r="1.4" fill="none" stroke="currentColor" stroke-width="1.2"/><ellipse cx="14" cy="8.4" rx="4.4" ry="4.9"/><rect x="10.2" y="7.5" width="7.6" height="1.5" fill="#060c18" opacity="0.55"/></svg>`,
   triple: `<svg viewBox="0 0 28 14" class="weapon-ico" fill="currentColor"><circle cx="21" cy="3" r="2.2"/><circle cx="24" cy="7" r="2.2"/><circle cx="21" cy="11" r="2.2"/><line x1="4" y1="7" x2="17" y2="7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>`,
   heavy: `<svg viewBox="0 0 28 14" class="weapon-ico" fill="currentColor"><rect x="2" y="3" width="15" height="8" rx="1.5"/><polygon points="17,3 27,7 17,11"/></svg>`,
   emp: `<svg viewBox="0 0 28 14" class="weapon-ico" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="2,7 10,7 13,2.5 16,11.5 19,7 26,7"/></svg>`,
 };
 
+function requireEl<T extends Element = HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing required HUD element: #${id}`);
+  return el as unknown as T;
+}
+
 export class HudController {
   private cb: HudCallbacks;
+  private cleanups: (() => void)[] = [];
 
-  private hudEl = document.getElementById('hud')!;
-  private menuEl = document.getElementById('menu-overlay')!;
-  private arsenalEl = document.getElementById('arsenal-overlay')!;
-  private pauseEl = document.getElementById('pause-overlay')!;
-  private gameoverEl = document.getElementById('gameover-overlay')!;
+  private hudEl = requireEl('hud');
+  private menuEl = requireEl('menu-overlay');
+  private settingsEl = requireEl('settings-overlay');
+  private pauseEl = requireEl('pause-overlay');
+  private gameoverEl = requireEl('gameover-overlay');
 
-  private p1NameEl = document.getElementById('p1-name')!;
-  private p2NameEl = document.getElementById('p2-name')!;
-  private p1ArmorEl = document.getElementById('p1-armor')!;
-  private p2ArmorEl = document.getElementById('p2-armor')!;
-  private p1HpText = document.getElementById('p1-hp-text')!;
-  private p2HpText = document.getElementById('p2-hp-text')!;
-  private p1HpFill = document.getElementById('p1-hp-fill') as HTMLElement;
-  private p2HpFill = document.getElementById('p2-hp-fill') as HTMLElement;
-  private p1StaminaRing = document.getElementById('p1-stamina-ring') as unknown as SVGCircleElement;
-  private p2StaminaRing = document.getElementById('p2-stamina-ring') as unknown as SVGCircleElement;
-  private btnDodgeP1 = document.getElementById('btn-dodge-p1')!;
-  private btnDodgeP2 = document.getElementById('btn-dodge-p2')!;
+  private p1NameEl = requireEl('p1-name');
+  private p2NameEl = requireEl('p2-name');
+  private p1ArmorEl = requireEl('p1-armor');
+  private p2ArmorEl = requireEl('p2-armor');
+  private p1HpText = requireEl('p1-hp-text');
+  private p2HpText = requireEl('p2-hp-text');
+  private p1HpFill = requireEl('p1-hp-fill');
+  private p2HpFill = requireEl('p2-hp-fill');
+  private p1StaminaRing = requireEl<SVGCircleElement>('p1-stamina-ring');
+  private desktopStaminaFill = requireEl('desktop-stamina-fill');
+  private btnDodgeP1 = requireEl('btn-dodge-p1');
 
-  private waveBadge = document.getElementById('wave-badge')!;
-  private windBadge = document.getElementById('wind-badge')!;
-  private windBarFill = document.getElementById('wind-bar-fill') as HTMLElement;
-  private scoreBadge = document.getElementById('score-badge')!;
-  private hudCoins = document.getElementById('hud-coins')!;
-  private weaponBar = document.getElementById('weapon-bar')!;
-  private dodgeZoneP2 = document.getElementById('dodge-zone-p2')!;
+  private waveBadge = requireEl('wave-badge');
+  private streakBadge = requireEl('streak-badge');
+  private streakBarFill = requireEl('streak-bar-fill');
+  private scoreBadge = requireEl('score-badge');
+  private buffChip = requireEl('buff-chip');
+  private buffLabel = requireEl('buff-label');
+  private weaponBar = requireEl('weapon-bar');
 
-  private btnAudio = document.getElementById('btn-audio')!;
-  private icoAudioOn = document.getElementById('ico-audio-on')!;
-  private icoAudioOff = document.getElementById('ico-audio-off')!;
-  private btnLaserAd = document.getElementById('btn-laser-ad')!;
-  private laserLabel = document.getElementById('laser-label')!;
-  private laserBadge = document.getElementById('laser-badge')!;
-  private btnReviveAd = document.getElementById('btn-revive-ad')!;
-  private btnDoubleCoinsAd = document.getElementById('btn-double-coins-ad')!;
+  private btnAudio = requireEl('btn-audio');
+  private icoAudioOn = requireEl('ico-audio-on');
+  private icoAudioOff = requireEl('ico-audio-off');
+  private btnFullscreen = requireEl('btn-fullscreen');
+  private btnLaserAd = requireEl('btn-laser-ad');
+  private laserLabel = requireEl('laser-label');
+  private laserBadge = requireEl('laser-badge');
+  private desktopLaserChip = requireEl('desktop-laser-chip');
+  private desktopLaserText = requireEl('desktop-laser-text');
+  private btnReviveAd = requireEl('btn-revive-ad');
 
-  private menuBestScore = document.getElementById('menu-best-score')!;
-  private menuBestWave = document.getElementById('menu-best-wave')!;
-  private menuCoins = document.getElementById('menu-coins')!;
-  private arsenalCoins = document.getElementById('arsenal-coins')!;
-  private arsenalWeapons = document.getElementById('arsenal-weapons')!;
-  private arsenalSkins = document.getElementById('arsenal-skins')!;
+  private menuBestScore = requireEl('menu-best-score');
+  private menuBestWave = requireEl('menu-best-wave');
+  private settingsSkins = requireEl('settings-skins');
 
-  private gameoverKicker = document.getElementById('gameover-kicker')!;
-  private gameoverTitle = document.getElementById('gameover-title')!;
-  private gameoverStats = document.getElementById('gameover-stats')!;
+  private gameoverKicker = requireEl('gameover-kicker');
+  private gameoverTitle = requireEl('gameover-title');
+  private gameoverStats = requireEl('gameover-stats');
 
-  private aimSlingshotBtns = [
-    document.getElementById('btn-aim-slingshot'),
-    document.getElementById('btn-pause-aim-slingshot'),
+  private sensSliders: HTMLInputElement[] = [
+    requireEl<HTMLInputElement>('slider-sens-pause'),
+    requireEl<HTMLInputElement>('slider-sens-menu'),
   ];
-  private aimDirectBtns = [
-    document.getElementById('btn-aim-direct'),
-    document.getElementById('btn-pause-aim-direct'),
+  private sensValues: HTMLElement[] = [requireEl('val-sens-pause'), requireEl('val-sens-menu')];
+  private volSliders: HTMLInputElement[] = [
+    requireEl<HTMLInputElement>('slider-vol-pause'),
+    requireEl<HTMLInputElement>('slider-vol-menu'),
   ];
+  private volValues: HTMLElement[] = [requireEl('val-vol-pause'), requireEl('val-vol-menu')];
+  private pauseAudioBtn = requireEl('btn-pause-audio');
+  private menuAudioBtn = requireEl('btn-menu-audio');
+
   private difficultyBtns: Record<Difficulty, (HTMLElement | null)[]> = {
     easy: [document.getElementById('btn-diff-easy'), document.getElementById('btn-pause-diff-easy')],
     medium: [document.getElementById('btn-diff-medium'), document.getElementById('btn-pause-diff-medium')],
@@ -102,20 +115,28 @@ export class HudController {
     this.bindButtons();
   }
 
+  private on(el: Element | null, event: string, handler: EventListener): void {
+    if (!el) return;
+    el.addEventListener(event, handler);
+    this.cleanups.push(() => el.removeEventListener(event, handler));
+  }
+
   private buildWeaponBar(): void {
     this.weaponBar.innerHTML = '';
-    WEAPON_ORDER.forEach((id) => {
+    WEAPON_ORDER.forEach((id, idx) => {
       const w = WEAPONS[id];
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'weapon-slot';
       btn.style.color = w.color;
+      btn.title = `${w.name} [${idx + 1}]`;
       btn.innerHTML = `
+        <span class="weapon-key">${idx + 1}</span>
         ${WEAPON_SVGS[id]}
         <span class="weapon-name">${w.shortName}</span>
-        <span class="weapon-ammo">${id === 'neon' ? 'INF' : 'x0'}</span>
+        <span class="weapon-ammo">${id === 'neon' ? '12/∞' : id === 'knife' ? 'MELEE' : id === 'grenade' ? 'x0' : '0/0'}</span>
       `;
-      btn.addEventListener('click', (e) => {
+      this.on(btn, 'click', (e) => {
         e.stopPropagation();
         this.cb.onSelectWeapon(id);
       });
@@ -125,49 +146,64 @@ export class HudController {
   }
 
   private bindButtons(): void {
-    document.getElementById('btn-play-endless')?.addEventListener('click', () => this.cb.onStartEndless());
-    document.getElementById('btn-play-local')?.addEventListener('click', () => this.cb.onStartLocal2P());
-    document.getElementById('btn-open-arsenal')?.addEventListener('click', () => {
+    this.on(document.getElementById('btn-play-endless'), 'click', () => this.cb.onStartEndless());
+    this.on(document.getElementById('btn-play-duel'), 'click', () => this.cb.onStartDuel());
+
+    this.on(document.getElementById('btn-open-settings'), 'click', () => {
       this.menuEl.classList.add('hidden');
-      this.arsenalEl.classList.remove('hidden');
+      this.settingsEl.classList.remove('hidden');
       if (this.lastSaveSnapshot) this.syncMenuStats(this.lastSaveSnapshot);
     });
-    document.getElementById('btn-close-arsenal')?.addEventListener('click', () => {
-      this.arsenalEl.classList.add('hidden');
+    this.on(document.getElementById('btn-close-settings'), 'click', () => {
+      this.settingsEl.classList.add('hidden');
       this.menuEl.classList.remove('hidden');
     });
 
-    document.getElementById('btn-pause')?.addEventListener('click', () => this.cb.onPauseClick());
-    document.getElementById('btn-resume')?.addEventListener('click', () => this.cb.onResume());
-    document.getElementById('btn-restart-pause')?.addEventListener('click', () => this.cb.onRestart());
-    document.getElementById('btn-menu-pause')?.addEventListener('click', () => this.cb.onReturnMenu());
-    document.getElementById('btn-play-again')?.addEventListener('click', () => this.cb.onRestart());
-    document.getElementById('btn-menu-gameover')?.addEventListener('click', () => this.cb.onReturnMenu());
+    this.on(document.getElementById('btn-pause'), 'click', () => this.cb.onPauseClick());
+    this.on(document.getElementById('btn-resume'), 'click', () => this.cb.onResume());
+    this.on(document.getElementById('btn-restart-pause'), 'click', () => this.cb.onRestart());
+    this.on(document.getElementById('btn-menu-pause'), 'click', () => this.cb.onReturnMenu());
+    this.on(document.getElementById('btn-play-again'), 'click', () => this.cb.onRestart());
+    this.on(document.getElementById('btn-menu-gameover'), 'click', () => this.cb.onReturnMenu());
 
-    this.btnAudio.addEventListener('click', () => this.cb.onToggleAudio());
-    this.btnLaserAd.addEventListener('click', () => this.cb.onRequestLaserAd());
-    this.btnReviveAd.addEventListener('click', () => this.cb.onRequestReviveAd());
-    this.btnDoubleCoinsAd.addEventListener('click', () => this.cb.onRequestDoubleCoinsAd());
+    this.on(this.btnAudio, 'click', () => this.cb.onToggleAudio());
+    this.on(this.pauseAudioBtn, 'click', () => this.cb.onToggleAudio());
+    this.on(this.menuAudioBtn, 'click', () => this.cb.onToggleAudio());
 
-    for (const btn of this.aimSlingshotBtns) {
-      btn?.addEventListener('click', () => this.cb.onChangeAimStyle('slingshot'));
-    }
-    for (const btn of this.aimDirectBtns) {
-      btn?.addEventListener('click', () => this.cb.onChangeAimStyle('direct'));
-    }
+    this.on(this.btnFullscreen, 'click', (e) => {
+      e.stopPropagation();
+      this.cb.onToggleFullscreen();
+    });
+    this.on(document.getElementById('btn-pause-fullscreen'), 'click', () => this.cb.onToggleFullscreen());
+    this.on(document.getElementById('btn-settings-fullscreen'), 'click', () => this.cb.onToggleFullscreen());
+
+    this.on(this.btnLaserAd, 'click', (e) => {
+      e.stopPropagation();
+      this.cb.onRequestLaserAd();
+    });
+    this.on(this.desktopLaserChip, 'click', (e) => {
+      e.stopPropagation();
+      this.cb.onRequestLaserAd();
+    });
+    this.on(this.btnReviveAd, 'click', () => this.cb.onRequestReviveAd());
+
     for (const diff of ['easy', 'medium', 'hard'] as Difficulty[]) {
       for (const btn of this.difficultyBtns[diff]) {
-        btn?.addEventListener('click', () => this.cb.onChangeDifficulty(diff));
+        this.on(btn, 'click', () => this.cb.onChangeDifficulty(diff));
       }
     }
-  }
 
-  syncAimStyle(style: AimStyle): void {
-    for (const btn of this.aimSlingshotBtns) {
-      btn?.classList.toggle('active', style === 'slingshot');
+    for (const slider of this.sensSliders) {
+      this.on(slider, 'input', () => {
+        const val = parseFloat(slider.value);
+        if (Number.isFinite(val)) this.cb.onChangeSensitivity(val);
+      });
     }
-    for (const btn of this.aimDirectBtns) {
-      btn?.classList.toggle('active', style === 'direct');
+    for (const slider of this.volSliders) {
+      this.on(slider, 'input', () => {
+        const val = parseFloat(slider.value);
+        if (Number.isFinite(val)) this.cb.onChangeVolume(val);
+      });
     }
   }
 
@@ -179,24 +215,32 @@ export class HudController {
     }
   }
 
+  syncSettings(save: SaveData): void {
+    const sensText = `${save.mouseSensitivity.toFixed(2)}x`;
+    const volPct = `${Math.round(save.masterVolume * 100)}%`;
+    for (const s of this.sensSliders) s.value = save.mouseSensitivity.toFixed(2);
+    for (const v of this.sensValues) v.textContent = sensText;
+    for (const s of this.volSliders) s.value = save.masterVolume.toFixed(2);
+    for (const v of this.volValues) v.textContent = volPct;
+  }
+
   showMenu(save: SaveData): void {
     this.syncMenuStats(save);
     this.menuEl.classList.remove('hidden');
-    this.arsenalEl.classList.add('hidden');
+    this.settingsEl.classList.add('hidden');
     this.hudEl.classList.add('hidden');
     this.pauseEl.classList.add('hidden');
     this.gameoverEl.classList.add('hidden');
   }
 
-  showPlaying(mode: GameMode): void {
+  showPlaying(supportsRewardedAds: boolean): void {
     this.menuEl.classList.add('hidden');
-    this.arsenalEl.classList.add('hidden');
+    this.settingsEl.classList.add('hidden');
     this.pauseEl.classList.add('hidden');
     this.gameoverEl.classList.add('hidden');
     this.hudEl.classList.remove('hidden');
-    this.weaponBar.classList.toggle('hidden', mode === 'local2p');
-    this.dodgeZoneP2.classList.toggle('hidden', mode !== 'local2p');
-    this.btnLaserAd.classList.toggle('hidden', mode === 'local2p');
+    this.btnLaserAd.classList.toggle('hidden', !supportsRewardedAds);
+    this.desktopLaserChip.classList.toggle('hidden', !supportsRewardedAds);
   }
 
   showPaused(): void {
@@ -211,68 +255,35 @@ export class HudController {
     this.lastSaveSnapshot = save;
     this.menuBestScore.textContent = String(save.bestScore);
     this.menuBestWave.textContent = String(save.bestWave);
-    this.menuCoins.textContent = String(save.coins);
-    this.arsenalCoins.textContent = String(save.coins);
-    this.hudCoins.textContent = String(save.coins);
 
-    this.arsenalWeapons.innerHTML = '';
-    for (const id of WEAPON_ORDER) {
-      if (id === 'neon') continue;
-      const w = WEAPONS[id];
-      const owned = save.ammo[id];
-
-      const card = document.createElement('div');
-      card.className = 'arsenal-card';
-
-      const info = document.createElement('div');
-      info.className = 'arsenal-info';
-      const title = document.createElement('div');
-      title.className = 'arsenal-name';
-      title.style.color = w.color;
-      title.textContent = `${w.name} • x${owned}`;
-      const desc = document.createElement('div');
-      desc.className = 'arsenal-desc';
-      desc.textContent = w.description;
-      info.append(title, desc);
-
-      const buyBtn = document.createElement('button');
-      buyBtn.type = 'button';
-      buyBtn.className = 'buy-btn';
-      buyBtn.disabled = save.coins < w.cost;
-      buyBtn.textContent = `+${w.packAmount} (${w.cost} CR)`;
-      buyBtn.addEventListener('click', () => this.cb.onBuyWeaponPack(id));
-
-      card.append(info, buyBtn);
-      this.arsenalWeapons.appendChild(card);
-    }
-
-    this.arsenalSkins.innerHTML = '';
+    this.settingsSkins.innerHTML = '';
     for (const skin of SKINS) {
-      const unlocked = save.unlockedSkins.includes(skin.id);
       const equipped = save.equippedSkin === skin.id;
 
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = `skin-chip${equipped ? ' equipped' : ''}`;
+      btn.title = `Select ${skin.name}`;
 
       const swatch = document.createElement('span');
       swatch.className = 'skin-swatch';
       swatch.style.background = skin.color;
       swatch.style.boxShadow = `0 0 10px ${skin.color}`;
 
-      const label = document.createElement('span');
-      label.textContent = equipped ? 'ACTIVE' : unlocked ? skin.name : `${skin.cost} CR`;
+      const nameEl = document.createElement('span');
+      nameEl.className = 'skin-name';
+      nameEl.textContent = skin.name;
 
-      btn.append(swatch, label);
-      btn.addEventListener('click', () => this.cb.onBuyOrEquipSkin(skin.id));
-      this.arsenalSkins.appendChild(btn);
+      btn.append(swatch, nameEl);
+      btn.addEventListener('click', () => this.cb.onEquipSkin(skin.id));
+      this.settingsSkins.appendChild(btn);
     }
   }
 
-  private renderArmorPips(el: HTMLElement, f: FighterState): void {
+  private renderArmorPips(el: HTMLElement, helmetHp: number, shieldHp: number): void {
     let html = '';
-    for (let i = 0; i < f.helmetHp; i++) html += '<span class="pip helmet" title="Helmet"></span>';
-    for (let i = 0; i < f.shieldHp; i++) html += '<span class="pip shield" title="Shield"></span>';
+    for (let i = 0; i < helmetHp; i++) html += '<span class="pip helmet" title="Helmet"></span>';
+    for (let i = 0; i < shieldHp; i++) html += '<span class="pip shield" title="Energy Shield"></span>';
     if (el.innerHTML !== html) el.innerHTML = html;
   }
 
@@ -282,36 +293,66 @@ export class HudController {
     p2: FighterState;
     enemies?: FighterState[];
     wave: number;
-    windAccel: number;
+    duelRound: number;
+    duelP1Wins: number;
+    duelP2Wins: number;
+    dodgeStreak: number;
     score: number;
     coins: number;
     ammo: Record<WeaponType, number>;
     laserShotsLeft: number;
+    minigunTimer?: number;
+    enemyFreezeTimer?: number;
     audioEnabled: boolean;
+    supportsRewardedAds: boolean;
   }): void {
-    const { mode, p1, p2, enemies, wave, windAccel, score, coins, ammo, laserShotsLeft, audioEnabled } = params;
+    const {
+      mode,
+      p1,
+      p2,
+      enemies,
+      wave,
+      duelRound,
+      duelP1Wins,
+      duelP2Wins,
+      dodgeStreak,
+      score,
+      coins,
+      ammo,
+      laserShotsLeft,
+      minigunTimer = 0,
+      enemyFreezeTimer = 0,
+      audioEnabled,
+      supportsRewardedAds,
+    } = params;
 
-    const enemyList = mode === 'endless' && enemies && enemies.length > 0 ? enemies : [p2];
+    const enemyList = enemies && enemies.length > 0 ? enemies : [p2];
     const totalBots = enemyList.length;
     let aliveBots = 0;
     let squadHp = 0;
     let squadMaxHp = 0;
     let hasBoss = false;
+    let squadHelmets = 0;
+    let squadShields = 0;
     for (const e of enemyList) {
-      if (e.alive) aliveBots++;
+      if (e.alive) {
+        aliveBots++;
+        squadHelmets += e.helmetHp;
+        squadShields += e.shieldHp;
+      }
       if (e.isBoss) hasBoss = true;
       squadHp += Math.max(0, e.hp);
       squadMaxHp += e.maxHp;
     }
 
-    // Fast dirty-check: skip DOM writes completely when HUD state has not changed
+    const miniDeci = Math.ceil(minigunTimer * 10);
+    const freezeDeci = Math.ceil(enemyFreezeTimer * 10);
+    const reloadDeci = Math.ceil(p1.reloadTimer * 10);
     const key = `${mode}|${Math.ceil(p1.hp)}|${Math.ceil(squadHp)}|${aliveBots}/${totalBots}|${Math.round(
       p1.stamina * 40
-    )}|${Math.round(p2.stamina * 40)}|${p1.helmetHp}|${p1.shieldHp}|${p2.helmetHp}|${p2.shieldHp}|${
-      p1.dodgeDisabledTimer > 0
-    }|${p2.dodgeDisabledTimer > 0}|${wave}|${Math.round(windAccel)}|${score}|${coins}|${p1.selectedWeapon}|${
-      ammo.triple
-    }|${ammo.heavy}|${ammo.emp}|${laserShotsLeft}|${audioEnabled}`;
+    )}|${p1.helmetHp}|${p1.shieldHp}|${squadHelmets}|${squadShields}|${p1.dodgeDisabledTimer > 0}|${wave}|${duelRound}|${duelP1Wins}-${duelP2Wins}|${dodgeStreak}|${score}|${coins}|${
+      p1.selectedWeapon
+    }|${p1.magAmmo}/${p1.magCapacity}|${p1.rifleMag}/${p1.rifleReserve}|${p1.grenadeCount}|${reloadDeci}|${ammo.triple}|${ammo.heavy}|${ammo.emp}|${laserShotsLeft}|${miniDeci}|${freezeDeci}|${audioEnabled}|${supportsRewardedAds}`;
     if (key === this.lastHudKey) return;
     this.lastHudKey = key;
 
@@ -319,60 +360,103 @@ export class HudController {
     this.p2NameEl.textContent =
       mode === 'endless' && totalBots > 1
         ? hasBoss
-          ? `BOSS SQUAD (${aliveBots}/${totalBots})`
-          : `BOTS (${aliveBots}/${totalBots})`
+          ? `BOSS (${aliveBots}/${totalBots})`
+          : `SQUAD (${aliveBots}/${totalBots})`
         : p2.name;
     this.p1HpText.textContent = String(Math.max(0, Math.ceil(p1.hp)));
     this.p2HpText.textContent = String(Math.max(0, Math.ceil(squadHp)));
-    this.renderArmorPips(this.p1ArmorEl, p1);
-    this.renderArmorPips(this.p2ArmorEl, p2);
+    this.renderArmorPips(this.p1ArmorEl, p1.helmetHp, p1.shieldHp);
+    this.renderArmorPips(this.p2ArmorEl, Math.min(4, squadHelmets), Math.min(4, squadShields));
 
     this.p1HpFill.style.width = `${Math.max(0, (p1.hp / p1.maxHp) * 100)}%`;
     this.p2HpFill.style.width = `${Math.max(0, (squadHp / Math.max(1, squadMaxHp)) * 100)}%`;
 
-    // Live radial stamina rings right on the Matrix Dodge thumb pads!
-    const p1Off = STAMINA_RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, p1.stamina)));
-    const p2Off = STAMINA_RING_CIRCUMFERENCE * (1 - Math.max(0, Math.min(1, p2.stamina)));
+    const staminaFrac = Math.max(0, Math.min(1, p1.stamina));
+    const p1Off = STAMINA_RING_CIRCUMFERENCE * (1 - staminaFrac);
     this.p1StaminaRing.style.strokeDashoffset = p1Off.toFixed(1);
-    this.p2StaminaRing.style.strokeDashoffset = p2Off.toFixed(1);
-    this.btnDodgeP1.classList.toggle('low', p1.stamina < 0.15 || p1.dodgeDisabledTimer > 0);
-    this.btnDodgeP2.classList.toggle('low', p2.stamina < 0.15 || p2.dodgeDisabledTimer > 0);
+    this.desktopStaminaFill.style.width = `${(staminaFrac * 100).toFixed(0)}%`;
+    const isLow = p1.stamina < 0.15 || p1.dodgeDisabledTimer > 0;
+    this.btnDodgeP1.classList.toggle('low', isLow);
+    this.desktopStaminaFill.classList.toggle('low', isLow);
 
     this.icoAudioOn.classList.toggle('hidden', !audioEnabled);
     this.icoAudioOff.classList.toggle('hidden', audioEnabled);
-    this.hudCoins.textContent = String(coins);
+    this.pauseAudioBtn.textContent = audioEnabled ? 'SOUND: ON' : 'SOUND: OFF';
+    this.menuAudioBtn.textContent = audioEnabled ? 'SOUND: ON' : 'SOUND: OFF';
 
-    // Dodge & Clash Streak gauge (0..5+)
-    const streak = Math.max(0, Math.round(windAccel));
+    if (minigunTimer > 0.05 && enemyFreezeTimer > 0.05) {
+      this.buffChip.classList.remove('hidden', 'freeze');
+      this.buffLabel.textContent = `MINIGUN ${minigunTimer.toFixed(1)}s • EMP ${enemyFreezeTimer.toFixed(1)}s`;
+    } else if (minigunTimer > 0.05) {
+      this.buffChip.classList.remove('hidden', 'freeze');
+      this.buffLabel.textContent = `MINIGUN ${minigunTimer.toFixed(1)}s`;
+    } else if (enemyFreezeTimer > 0.05) {
+      this.buffChip.classList.remove('hidden');
+      this.buffChip.classList.add('freeze');
+      this.buffLabel.textContent = `EMP FREEZE ${enemyFreezeTimer.toFixed(1)}s`;
+    } else {
+      this.buffChip.classList.add('hidden');
+    }
+
+    // Dodge & Clash Streak gauge
+    const streak = Math.max(0, Math.round(dodgeStreak));
     const fillPct = Math.min(100, (streak / 5) * 100);
-    this.windBarFill.style.left = '0%';
-    this.windBarFill.style.width = `${fillPct.toFixed(0)}%`;
-    this.windBadge.textContent = streak > 0 ? `DODGE x${streak}` : 'READY';
+    this.streakBarFill.style.width = `${fillPct.toFixed(0)}%`;
+    this.streakBadge.textContent = streak > 0 ? `STREAK x${streak}` : 'READY';
 
-    if (mode === 'local2p') {
-      this.waveBadge.textContent = '1v1 DUEL';
-      this.waveBadge.classList.remove('boss');
-      this.scoreBadge.textContent = 'LEFT vs RIGHT';
+    if (mode === 'duel') {
+      this.waveBadge.textContent = `DUEL R${duelRound} (${duelP1Wins}-${duelP2Wins})`;
+      this.waveBadge.classList.toggle('boss', duelRound === 3);
+      this.scoreBadge.textContent = `${score} PTS`;
     } else {
       const isBoss = wave % 5 === 0;
       this.waveBadge.textContent = isBoss ? `BOSS • 1v${totalBots}` : `1v${totalBots} • W${wave}`;
       this.waveBadge.classList.toggle('boss', isBoss);
       this.scoreBadge.textContent = `${score} PTS`;
+    }
 
+    this.btnLaserAd.classList.toggle('hidden', !supportsRewardedAds);
+    this.desktopLaserChip.classList.toggle('hidden', !supportsRewardedAds);
+    if (supportsRewardedAds) {
       this.btnLaserAd.classList.toggle('charged', laserShotsLeft > 0);
       this.laserLabel.textContent = laserShotsLeft > 0 ? `x${laserShotsLeft}` : 'LASER';
       this.laserBadge.textContent = laserShotsLeft > 0 ? 'ON' : 'AD';
+      this.desktopLaserChip.classList.toggle('charged', laserShotsLeft > 0);
+      this.desktopLaserText.textContent = laserShotsLeft > 0 ? `LASER x${laserShotsLeft}` : '[L] LASER AD';
+    }
 
-      for (const id of WEAPON_ORDER) {
-        const slot = this.weaponSlots.get(id);
-        if (!slot) continue;
-        const count = ammo[id];
-        const isEmpty = id !== 'neon' && count <= 0;
-        slot.classList.toggle('selected', p1.selectedWeapon === id);
-        slot.classList.toggle('empty', isEmpty);
-        const ammoEl = slot.querySelector('.weapon-ammo');
-        if (ammoEl) {
-          ammoEl.textContent = id === 'neon' ? 'INF' : `x${count}`;
+    for (const id of WEAPON_ORDER) {
+      const slot = this.weaponSlots.get(id);
+      if (!slot) continue;
+      const isSelected = p1.selectedWeapon === id;
+      const isRifle = id === 'rifle';
+      const isPistol = id === 'neon';
+      const isKnife = id === 'knife';
+      const isGrenade = id === 'grenade';
+      const isEmpty = (isRifle && p1.rifleMag <= 0 && p1.rifleReserve <= 0) || (isGrenade && p1.grenadeCount <= 0);
+      const isReloadingThis = isSelected && minigunTimer <= 0 && p1.reloadTimer > 0 && (isRifle || isPistol);
+      const isLowThis =
+        minigunTimer <= 0 &&
+        !isReloadingThis &&
+        ((isPistol && p1.magAmmo <= 3) || (isRifle && p1.rifleMag > 0 && p1.rifleMag <= 6));
+
+      slot.classList.toggle('selected', isSelected);
+      slot.classList.toggle('empty', isEmpty);
+      slot.classList.toggle('reloading', isReloadingThis);
+      slot.classList.toggle('low-ammo', isLowThis);
+
+      const ammoEl = slot.querySelector('.weapon-ammo');
+      if (ammoEl) {
+        if (isRifle) {
+          ammoEl.textContent = isReloadingThis ? 'RLD...' : `${p1.rifleMag}/${p1.rifleReserve}`;
+        } else if (isPistol) {
+          ammoEl.textContent = minigunTimer > 0 ? '∞ AUTO' : isReloadingThis ? 'RLD...' : `${p1.magAmmo}/∞`;
+        } else if (isKnife) {
+          ammoEl.textContent = 'MELEE';
+        } else if (isGrenade) {
+          ammoEl.textContent = `x${p1.grenadeCount}`;
+        } else {
+          ammoEl.textContent = `x${ammo[id]}`;
         }
       }
     }
@@ -380,29 +464,37 @@ export class HudController {
 
   showGameOver(params: {
     mode: GameMode;
-    winnerText?: string;
+    duelWon?: boolean;
+    duelScoreText?: string;
     score: number;
+    bestScore: number;
     wave: number;
-    sessionCoins: number;
     dodges: number;
     clashes: number;
     canRevive: boolean;
-    canDoubleCoins: boolean;
   }): void {
-    const { mode, winnerText, score, wave, sessionCoins, dodges, clashes, canRevive, canDoubleCoins } = params;
+    const {
+      mode,
+      duelWon,
+      duelScoreText,
+      score,
+      bestScore,
+      wave,
+      dodges,
+      clashes,
+      canRevive,
+    } = params;
 
-    if (mode === 'local2p') {
-      this.gameoverKicker.textContent = 'DUEL COMPLETE';
-      this.gameoverKicker.classList.remove('danger');
-      this.gameoverTitle.textContent = winnerText ?? 'DUEL OVER';
-      this.gameoverTitle.className = `panel-title ${winnerText?.includes('1') ? 'neon-green' : 'neon-pink'}`;
+    if (mode === 'duel') {
+      this.gameoverKicker.textContent = duelWon ? 'ARENA VICTORY' : 'ARENA DEFEAT';
+      this.gameoverKicker.classList.toggle('danger', !duelWon);
+      this.gameoverTitle.textContent = duelWon ? 'CHAMPION' : 'ELIMINATED';
+      this.gameoverTitle.className = `panel-title ${duelWon ? 'neon-green' : 'neon-pink'}`;
       this.gameoverStats.innerHTML = `
-        <div class="stat-box"><span class="stat-label">MODE</span><span class="stat-value">1v1</span></div>
+        <div class="stat-box"><span class="stat-label">ROUNDS</span><span class="stat-value neon-cyan">${duelScoreText ?? '0-0'}</span></div>
         <div class="stat-box"><span class="stat-label">DODGES</span><span class="stat-value neon-green">${dodges}</span></div>
-        <div class="stat-box"><span class="stat-label">CLASHES</span><span class="stat-value neon-cyan">${clashes}</span></div>
+        <div class="stat-box"><span class="stat-label">SCORE</span><span class="stat-value neon-gold">${score}</span></div>
       `;
-      this.btnReviveAd.classList.add('hidden');
-      this.btnDoubleCoinsAd.classList.add('hidden');
     } else {
       this.gameoverKicker.textContent = 'SYSTEM BREACHED';
       this.gameoverKicker.classList.add('danger');
@@ -411,12 +503,19 @@ export class HudController {
       this.gameoverStats.innerHTML = `
         <div class="stat-box"><span class="stat-label">SCORE</span><span class="stat-value">${score}</span></div>
         <div class="stat-box"><span class="stat-label">WAVE</span><span class="stat-value neon-cyan">${wave}</span></div>
-        <div class="stat-box"><span class="stat-label">CREDITS</span><span class="stat-value neon-gold">+${sessionCoins}</span></div>
+        <div class="stat-box"><span class="stat-label">BEST</span><span class="stat-value neon-gold">${bestScore}</span></div>
       `;
-      this.btnReviveAd.classList.toggle('hidden', !canRevive);
-      this.btnDoubleCoinsAd.classList.toggle('hidden', !canDoubleCoins || sessionCoins <= 0);
+      if (clashes > 0) {
+        this.gameoverKicker.textContent = `CLASHES: ${clashes} • DODGES: ${dodges}`;
+      }
     }
 
+    this.btnReviveAd.classList.toggle('hidden', !canRevive);
     this.gameoverEl.classList.remove('hidden');
+  }
+
+  dispose(): void {
+    for (const fn of this.cleanups) fn();
+    this.cleanups = [];
   }
 }

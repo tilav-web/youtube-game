@@ -1,14 +1,248 @@
-import { computeAimVector3D, computeFighterHitboxes3D } from './fighter';
-import type { FighterHitboxes3D, FighterState, HitZone, ObstacleEntity, SpearEntity, Vec3, WeaponType } from './types';
+import { computeAimVector3D, computeFighterHitboxes3D, type FighterHitboxPair } from './fighter';
+import { ARENA_HALF_D, ARENA_HALF_W } from './maps';
+import type {
+  FighterHitboxes3D,
+  FighterState,
+  GrenadeEntity,
+  GrenadeThrowMode,
+  HitZone,
+  ObstacleEntity,
+  PowerupEntity,
+  SpearEntity,
+  Vec3,
+  WeaponType,
+} from './types';
 import { WEAPONS } from './weapons';
 
-export const GRAVITY_3D = 0; // Straight-flying Matrix pistol bullets (no gravity drop!)
-export const DEFLECT_GRAVITY_3D = 14.0; // Deflected bullet debris falls naturally
-export const MIN_THROW_SPEED_3D = 26; // m/s (enemy bullets travel smoothly so dodging feels awesome!)
-export const MAX_THROW_SPEED_3D = 44; // m/s (crisp straight player pistol round)
-export const SPEAR_CLASH_RADIUS_3D = 0.16; // tight, realistic 3D bullet-vs-bullet clash radius (bullets pass cleanly unless aimed directly!)
+export const GRAVITY_3D = 0; // Straight-flying CS2/Matrix pistol bullets
+export const DEFLECT_GRAVITY_3D = 14.0;
+export const GRENADE_GRAVITY_3D = 18.5; // Authentic CS2 HE frag arc gravity
+export const GRENADE_FUSE_SEC = 1.65;
+export const GRENADE_BLAST_RADIUS = 7.8;
+export const MIN_THROW_SPEED_3D = 92; // Snappier enemy shot floor across the wide 76m x 76m arena
+export const MAX_THROW_SPEED_3D = 680; // Crisp supersonic muzzle velocity (~621 m/s Pistol, ~671 m/s AK-47!)
+export const SPEAR_CLASH_RADIUS_3D = 0.16;
+
+// Authentic CS2 weapon wall-penetration depth (meters of concrete/steel before bullet stops!)
+export const WEAPON_PENETRATION_M: Record<WeaponType, number> = {
+  rifle: 1.65, // AK-47 7.62mm rifle caliber: punches cleanly through crates & standard walls!
+  neon: 1.25, // Pistol caliber: partial wallbang through 0.78–0.95m walls, blocked by thick 1.45m pillars & steep angles
+  knife: 0, // Melee only
+  grenade: 0, // Thrown explosive
+  triple: 0.95, // Lighter spread pellets: grazes thin 0.78m crouch crates, stopped by concrete walls
+  heavy: 2.15, // Magnum high-caliber: punches hard through crates & straight through heavy pillars
+  emp: 1.18, // Tactical EMP round: moderate penetration
+};
+
+export function isSolidCover(obs: ObstacleEntity): boolean {
+  return obs.kind === 'cover_full' || obs.kind === 'cover_half';
+}
 
 let nextSpearId = 1;
+let nextGrenadeId = 1;
+
+/**
+ * Creates a CS2 HE Frag Grenade thrown overhand (LMB long), hybrid (LMB+RMB medium), or underhand (RMB short).
+ */
+export function createGrenade3D(params: {
+  owner: 'p1' | 'p2';
+  pos: Vec3;
+  facingZ: 1 | -1;
+  yaw: number;
+  pitch: number;
+  shortToss?: boolean;
+  throwMode?: GrenadeThrowMode;
+}): GrenadeEntity {
+  const mode: GrenadeThrowMode = params.throwMode ?? (params.shortToss ? 'short' : 'long');
+  const speed = mode === 'short' ? 13.0 : mode === 'medium' ? 20.2 : 27.5;
+  const loftAdd = mode === 'short' ? 0.14 : mode === 'medium' ? 0.17 : 0.2;
+  const loftPitch = Math.max(-0.35, Math.min(0.85, params.pitch + loftAdd));
+  const dir = computeAimVector3D(params.facingZ, params.yaw, loftPitch);
+
+  return {
+    id: nextGrenadeId++,
+    owner: params.owner,
+    x: params.pos.x,
+    y: params.pos.y,
+    z: params.pos.z,
+    vx: dir.x * speed,
+    vy: dir.y * speed,
+    vz: dir.z * speed,
+    fuse: GRENADE_FUSE_SEC,
+    maxFuse: GRENADE_FUSE_SEC,
+    spin: 0,
+    alive: true,
+    trail: [{ x: params.pos.x, y: params.pos.y, z: params.pos.z }],
+  };
+}
+
+/**
+ * Predicts the exact 3D CS2 grenade trajectory (including first wall/floor ricochet)
+ * while the player holds LMB/RMB with the pin pulled!
+ */
+export function simulateGrenadeTrajectory3D(
+  params: {
+    pos: Vec3;
+    yaw: number;
+    pitch: number;
+    throwMode: GrenadeThrowMode;
+  },
+  obstacles: ObstacleEntity[],
+  maxSteps = 44
+): { points: Vec3[]; bouncePoint: Vec3 | null; endPoint: Vec3 } {
+  const speed = params.throwMode === 'short' ? 13.0 : params.throwMode === 'medium' ? 20.2 : 27.5;
+  const loftAdd = params.throwMode === 'short' ? 0.14 : params.throwMode === 'medium' ? 0.17 : 0.2;
+  const loftPitch = Math.max(-0.35, Math.min(0.85, params.pitch + loftAdd));
+  const dir = computeAimVector3D(1, params.yaw, loftPitch);
+
+  const sim: GrenadeEntity = {
+    id: 0,
+    owner: 'p1',
+    x: params.pos.x,
+    y: params.pos.y,
+    z: params.pos.z,
+    vx: dir.x * speed,
+    vy: dir.y * speed,
+    vz: dir.z * speed,
+    fuse: GRENADE_FUSE_SEC,
+    maxFuse: GRENADE_FUSE_SEC,
+    spin: 0,
+    alive: true,
+    trail: [],
+  };
+
+  const points: Vec3[] = [{ x: sim.x, y: sim.y, z: sim.z }];
+  let bouncePoint: Vec3 | null = null;
+  let postBounceSteps = 0;
+
+  for (let i = 0; i < maxSteps && sim.alive; i++) {
+    const res = stepGrenade3D(sim, 0.025, obstacles);
+    points.push({ x: sim.x, y: sim.y, z: sim.z });
+    if (res.bounced && !bouncePoint) {
+      bouncePoint = { x: sim.x, y: sim.y, z: sim.z };
+    }
+    if (bouncePoint) {
+      postBounceSteps++;
+      if (postBounceSteps >= 12) break;
+    }
+  }
+
+  return {
+    points,
+    bouncePoint,
+    endPoint: points[points.length - 1] ?? params.pos,
+  };
+}
+
+/**
+ * Steps a 3D CS2 HE Grenade with gravity, floor bounce, rolling friction, and crisp ricochet
+ * bouncing off solid cover walls (allowing authentic CS2 bank-shots around corners!).
+ */
+export function stepGrenade3D(
+  g: GrenadeEntity,
+  dt: number,
+  obstacles: ObstacleEntity[]
+): { bounced: boolean; exploded: boolean } {
+  if (!g.alive) return { bounced: false, exploded: false };
+  let bounced = false;
+
+  g.fuse -= dt;
+  g.vy -= GRENADE_GRAVITY_3D * dt;
+
+  const prevX = g.x;
+  const prevY = g.y;
+  const prevZ = g.z;
+
+  g.x += g.vx * dt;
+  g.y += g.vy * dt;
+  g.z += g.vz * dt;
+  g.spin += Math.hypot(g.vx, g.vy, g.vz) * dt * 1.15;
+
+  // Floor bounce & ground rolling friction
+  const floorY = 0.16;
+  if (g.y < floorY) {
+    g.y = floorY;
+    if (Math.abs(g.vy) > 1.8) {
+      g.vy = -g.vy * 0.46;
+      g.vx *= 0.76;
+      g.vz *= 0.76;
+      bounced = true;
+    } else {
+      g.vy = 0;
+      const damp = Math.exp(-4.5 * dt);
+      g.vx *= damp;
+      g.vz *= damp;
+    }
+  }
+
+  // Arena perimeter boundary bounce
+  if (g.x < -ARENA_HALF_W + 0.3) {
+    g.x = -ARENA_HALF_W + 0.3;
+    g.vx = Math.abs(g.vx) * 0.55;
+    bounced = true;
+  } else if (g.x > ARENA_HALF_W - 0.3) {
+    g.x = ARENA_HALF_W - 0.3;
+    g.vx = -Math.abs(g.vx) * 0.55;
+    bounced = true;
+  }
+  if (g.z < -ARENA_HALF_D + 0.3) {
+    g.z = -ARENA_HALF_D + 0.3;
+    g.vz = Math.abs(g.vz) * 0.55;
+    bounced = true;
+  } else if (g.z > ARENA_HALF_D - 0.3) {
+    g.z = ARENA_HALF_D - 0.3;
+    g.vz = -Math.abs(g.vz) * 0.55;
+    bounced = true;
+  }
+
+  // Solid cover wall / crate 3D ricochet bounce!
+  const r = 0.16;
+  for (const obs of obstacles) {
+    if (!obs.alive) continue;
+    const minX = obs.x - obs.width * 0.5 - r;
+    const maxX = obs.x + obs.width * 0.5 + r;
+    const minY = obs.y - obs.height * 0.5 - r;
+    const maxY = obs.y + obs.height * 0.5 + r;
+    const minZ = obs.z - obs.depth * 0.5 - r;
+    const maxZ = obs.z + obs.depth * 0.5 + r;
+
+    if (g.x >= minX && g.x <= maxX && g.y >= minY && g.y <= maxY && g.z >= minZ && g.z <= maxZ) {
+      // Determine which face we crossed from previous position
+      if (prevY > maxY) {
+        g.y = maxY;
+        g.vy = Math.abs(g.vy) * 0.45;
+        g.vx *= 0.8;
+        g.vz *= 0.8;
+      } else if (prevX < minX) {
+        g.x = minX;
+        g.vx = -Math.abs(g.vx) * 0.56;
+        g.vz *= 0.84;
+      } else if (prevX > maxX) {
+        g.x = maxX;
+        g.vx = Math.abs(g.vx) * 0.56;
+        g.vz *= 0.84;
+      } else if (prevZ < minZ) {
+        g.z = minZ;
+        g.vz = -Math.abs(g.vz) * 0.56;
+        g.vx *= 0.84;
+      } else {
+        g.z = maxZ;
+        g.vz = Math.abs(g.vz) * 0.56;
+        g.vx *= 0.84;
+      }
+      bounced = true;
+    }
+  }
+
+  g.trail.push({ x: g.x, y: g.y, z: g.z });
+  if (g.trail.length > 14) g.trail.shift();
+
+  if (g.fuse <= 0) {
+    g.alive = false;
+    return { bounced, exploded: true };
+  }
+  return { bounced, exploded: false };
+}
 
 export function createSpear3D(params: {
   owner: 'p1' | 'p2';
@@ -22,7 +256,7 @@ export function createSpear3D(params: {
   colorOverride?: string;
 }): SpearEntity {
   const cfg = WEAPONS[params.weapon];
-  const p = Math.max(0.18, Math.min(1, params.power));
+  const p = Math.max(0.05, Math.min(1, params.power));
   const speed =
     (MIN_THROW_SPEED_3D + (MAX_THROW_SPEED_3D - MIN_THROW_SPEED_3D) * p) *
     cfg.speedMult *
@@ -50,10 +284,11 @@ export function createSpear3D(params: {
     clashPower: cfg.clashPower + (params.overcharged ? 2 : 0) + (p >= 0.85 ? 1 : 0),
     color: params.colorOverride ?? cfg.color,
     overcharged: params.overcharged,
+    wallbanged: false,
+    penetratedObstacleIds: [],
     active: true,
     deflected: false,
     stuck: false,
-    hasSplit: false,
     age: 0,
     trail: [{ x: params.pos.x, y: params.pos.y, z: params.pos.z }],
     nearMissChecked: { p1: false, p2: false },
@@ -83,8 +318,16 @@ export function getSpearSegment3D(sp: SpearEntity): { tail: Vec3; tip: Vec3 } {
 export function getSpearSweptSegment3D(sp: SpearEntity): { a: Vec3; b: Vec3 } {
   const d = getSpearDirection3D(sp);
   return {
-    a: { x: sp.prevX - d.x * sp.length * 0.45, y: sp.prevY - d.y * sp.length * 0.45, z: sp.prevZ - d.z * sp.length * 0.45 },
-    b: { x: sp.x + d.x * sp.length * 0.48, y: sp.y + d.y * sp.length * 0.48, z: sp.z + d.z * sp.length * 0.48 },
+    a: {
+      x: sp.prevX - d.x * sp.length * 0.45,
+      y: sp.prevY - d.y * sp.length * 0.45,
+      z: sp.prevZ - d.z * sp.length * 0.45,
+    },
+    b: {
+      x: sp.x + d.x * sp.length * 0.48,
+      y: sp.y + d.y * sp.length * 0.48,
+      z: sp.z + d.z * sp.length * 0.48,
+    },
   };
 }
 
@@ -109,9 +352,6 @@ export function pointToSegment3DDistSq(p: Vec3, a: Vec3, b: Vec3): number {
   return dx * dx + dy * dy + dz * dz;
 }
 
-/**
- * Exact minimum squared distance between two 3D line segments (p1-q1) and (p2-q2).
- */
 export function segmentToSegment3DDistSq(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3): number {
   const d1x = q1.x - p1.x;
   const d1y = q1.y - p1.y;
@@ -166,7 +406,99 @@ export function segmentToSegment3DDistSq(p1: Vec3, q1: Vec3, p2: Vec3, q2: Vec3)
   return dx * dx + dy * dy + dz * dz;
 }
 
-export function stepSpear3D(sp: SpearEntity, dt: number, windAccelX: number): void {
+/**
+ * Exact 3D segment vs AABB slab intersection returning both entry and unclamped exit `t`
+ * so CS2 thickness-based wallbang penetration measures true geometric distance through the wall.
+ */
+export function segmentIntersectsAABB3DFull(
+  a: Vec3,
+  b: Vec3,
+  min: Vec3,
+  max: Vec3
+): { hit: boolean; tEnter: number; tExit: number } {
+  let rawTMin = -Infinity;
+  let rawTMax = Infinity;
+
+  const checkAxis = (start: number, end: number, boxMin: number, boxMax: number): boolean => {
+    const d = end - start;
+    if (Math.abs(d) < 1e-8) {
+      return start >= boxMin && start <= boxMax;
+    }
+    let t1 = (boxMin - start) / d;
+    let t2 = (boxMax - start) / d;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    rawTMin = Math.max(rawTMin, t1);
+    rawTMax = Math.min(rawTMax, t2);
+    return rawTMin <= rawTMax;
+  };
+
+  if (
+    !checkAxis(a.x, b.x, min.x, max.x) ||
+    !checkAxis(a.y, b.y, min.y, max.y) ||
+    !checkAxis(a.z, b.z, min.z, max.z)
+  ) {
+    return { hit: false, tEnter: 1, tExit: 1 };
+  }
+
+  if (rawTMax < 0 || rawTMin > 1) {
+    return { hit: false, tEnter: 1, tExit: 1 };
+  }
+
+  return {
+    hit: true,
+    tEnter: Math.max(0, rawTMin),
+    tExit: rawTMax,
+  };
+}
+
+/**
+ * Exact 3D segment vs AABB slab intersection test (eliminates tunneling and inflated Z ghost walls).
+ */
+export function segmentIntersectsAABB3D(
+  a: Vec3,
+  b: Vec3,
+  min: Vec3,
+  max: Vec3
+): { hit: boolean; t: number } {
+  const res = segmentIntersectsAABB3DFull(a, b, min, max);
+  return { hit: res.hit, t: res.tEnter };
+}
+
+/**
+ * Checks whether a clear 3D Line-of-Sight exists between `from` and `to` without hitting solid cover.
+ */
+export function hasLineOfSight3D(
+  from: Vec3,
+  to: Vec3,
+  obstacles: ObstacleEntity[],
+  includeShields = false
+): boolean {
+  for (const obs of obstacles) {
+    if (!obs.alive) continue;
+    if (!isSolidCover(obs) && !(includeShields && obs.kind === 'shield')) continue;
+    const min: Vec3 = {
+      x: obs.x - obs.width * 0.5,
+      y: obs.y - obs.height * 0.5,
+      z: obs.z - obs.depth * 0.5,
+    };
+    const max: Vec3 = {
+      x: obs.x + obs.width * 0.5,
+      y: obs.y + obs.height * 0.5,
+      z: obs.z + obs.depth * 0.5,
+    };
+    const res = segmentIntersectsAABB3DFull(from, to, min, max);
+    if (res.hit && res.tEnter < 0.995) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function stepSpear3D(sp: SpearEntity, dt: number, windAccelX = 0): void {
   if (sp.stuck) {
     sp.age += dt;
     return;
@@ -191,8 +523,7 @@ export function stepSpear3D(sp: SpearEntity, dt: number, windAccelX: number): vo
   sp.trail.push({ x: sp.x, y: sp.y, z: sp.z });
   if (sp.trail.length > 9) sp.trail.shift();
 
-  // Floor hit -> vanish into deck sparks
-  if (sp.y <= 0.05 && Math.abs(sp.x) <= 8.0) {
+  if (sp.y <= 0.05 && Math.abs(sp.x) <= ARENA_HALF_W + 2 && Math.abs(sp.z) <= ARENA_HALF_D + 2) {
     sp.y = 0.05;
     sp.vx = 0;
     sp.vy = 0;
@@ -253,11 +584,9 @@ export function testSpearHitbox3D(sp: SpearEntity, hb: FighterHitboxes3D): HitZo
   const seg = getSpearSweptSegment3D(sp);
   const bulletPad = 0.025;
 
-  // 1. Exact drawn head sphere
   if (pointToSegment3DDistSq(hb.headCenter, seg.a, seg.b) <= (hb.headRadius + bulletPad) ** 2) {
     return 'head';
   }
-  // 2. Exact spine & shoulder torso capsules (narrows naturally on Shift+A/D shoulder twist!)
   const armR2 = (hb.armRadius + bulletPad) ** 2;
   if (
     segmentToSegment3DDistSq(seg.a, seg.b, hb.torsoA, hb.torsoB) <= (hb.torsoRadius + bulletPad) ** 2 ||
@@ -265,7 +594,6 @@ export function testSpearHitbox3D(sp: SpearEntity, hb: FighterHitboxes3D): HitZo
   ) {
     return 'torso';
   }
-  // 3. Exact articulated legs (foot -> knee -> hip on both legs)
   const legR2 = (hb.limbRadius + bulletPad) ** 2;
   if (
     segmentToSegment3DDistSq(seg.a, seg.b, hb.legBackFoot, hb.legBackKnee) <= legR2 ||
@@ -275,7 +603,6 @@ export function testSpearHitbox3D(sp: SpearEntity, hb: FighterHitboxes3D): HitZo
   ) {
     return 'legs';
   }
-  // 4. Exact articulated arms (shoulder -> elbow -> hand on both arms)
   if (
     segmentToSegment3DDistSq(seg.a, seg.b, hb.leftShoulder, hb.leftElbow) <= armR2 ||
     segmentToSegment3DDistSq(seg.a, seg.b, hb.leftElbow, hb.offHand) <= armR2 ||
@@ -287,35 +614,47 @@ export function testSpearHitbox3D(sp: SpearEntity, hb: FighterHitboxes3D): HitZo
   return null;
 }
 
-export function testSpearHitsFighter3D(sp: SpearEntity, fighter: FighterState): HitZone | null {
-  if (!sp.active || sp.deflected || !fighter.alive || sp.owner === fighter.id) return null;
-  const hb = computeFighterHitboxes3D(fighter);
+export function testSpearHitsFighter3D(
+  sp: SpearEntity,
+  fighter: FighterState,
+  cachedLiveHb?: FighterHitboxes3D
+): HitZone | null {
+  if (!sp.active || sp.deflected || sp.stuck || !fighter.alive || sp.owner === fighter.id) return null;
+  const hb = cachedLiveHb ?? computeFighterHitboxes3D(fighter);
   return testSpearHitbox3D(sp, hb);
 }
 
-export function evaluateMatrixNearMiss3D(sp: SpearEntity, fighter: FighterState): boolean {
-  if (!fighter.alive || sp.owner === fighter.id || sp.nearMissChecked[fighter.id]) return false;
+export function evaluateMatrixNearMiss3D(
+  sp: SpearEntity,
+  fighter: FighterState,
+  cached?: FighterHitboxPair
+): boolean {
+  if (!sp.active || sp.deflected || sp.stuck || !fighter.alive || sp.owner === fighter.id || sp.nearMissChecked[fighter.id]) {
+    return false;
+  }
 
   const seg = getSpearSweptSegment3D(sp);
   if (fighter.leanProgress >= 0.42 || Math.abs(fighter.sideLean) >= 0.35) {
-    const uprightHb = computeFighterHitboxes3D(fighter, 0, {
-      ignoreJump: true,
-      ignoreCrouch: true,
-      sideLeanOverride: 0,
-    });
+    const uprightHb =
+      cached?.upright ??
+      computeFighterHitboxes3D(fighter, 0, {
+        ignoreJump: true,
+        ignoreCrouch: true,
+        sideLeanOverride: 0,
+      });
     const hitUpright = testSpearHitbox3D(sp, uprightHb);
     if (hitUpright === 'head' || hitUpright === 'torso') {
       sp.wouldHitUpright[fighter.id] = true;
     }
-    const liveHb = computeFighterHitboxes3D(fighter);
+    const liveHb = cached?.live ?? computeFighterHitboxes3D(fighter);
     const dHead = Math.sqrt(pointToSegment3DDistSq(liveHb.headCenter, seg.a, seg.b));
     const dTorso = Math.sqrt(segmentToSegment3DDistSq(seg.a, seg.b, liveHb.torsoA, liveHb.torsoB));
     sp.minLeaningDist[fighter.id] = Math.min(sp.minLeaningDist[fighter.id], dHead, dTorso);
   }
 
-  const passed =
-    (sp.vz > 0 && sp.z > fighter.z + 0.9 * fighter.scale) ||
-    (sp.vz < 0 && sp.z < fighter.z - 0.9 * fighter.scale);
+  const horizSpeed = Math.hypot(sp.vx, sp.vz);
+  const passedDot = (sp.x - fighter.x) * sp.vx + (sp.z - fighter.z) * sp.vz;
+  const passed = horizSpeed > 0.1 && passedDot > 0.9 * fighter.scale * horizSpeed;
 
   if (passed && sp.wouldHitUpright[fighter.id]) {
     sp.nearMissChecked[fighter.id] = true;
@@ -326,20 +665,27 @@ export function evaluateMatrixNearMiss3D(sp: SpearEntity, fighter: FighterState)
   return false;
 }
 
-export function evaluateJumpNearMiss3D(sp: SpearEntity, fighter: FighterState): boolean {
-  if (!fighter.alive || sp.owner === fighter.id || sp.jumpDodgeChecked[fighter.id]) return false;
+export function evaluateJumpNearMiss3D(
+  sp: SpearEntity,
+  fighter: FighterState,
+  cachedUprightHb?: FighterHitboxes3D
+): boolean {
+  if (!sp.active || sp.deflected || sp.stuck || !fighter.alive || sp.owner === fighter.id || sp.jumpDodgeChecked[fighter.id]) {
+    return false;
+  }
 
   if (fighter.jumpY > 0.32) {
-    const standingHb = computeFighterHitboxes3D(fighter, 0, { ignoreJump: true, ignoreCrouch: true });
+    const standingHb =
+      cachedUprightHb ?? computeFighterHitboxes3D(fighter, 0, { ignoreJump: true, ignoreCrouch: true });
     const hit = testSpearHitbox3D(sp, standingHb);
     if (hit === 'legs' || hit === 'torso') {
       sp.wouldHitStandingLow[fighter.id] = true;
     }
   }
 
-  const passed =
-    (sp.vz > 0 && sp.z > fighter.z + 0.9 * fighter.scale) ||
-    (sp.vz < 0 && sp.z < fighter.z - 0.9 * fighter.scale);
+  const horizSpeed = Math.hypot(sp.vx, sp.vz);
+  const passedDot = (sp.x - fighter.x) * sp.vx + (sp.z - fighter.z) * sp.vz;
+  const passed = horizSpeed > 0.1 && passedDot > 0.9 * fighter.scale * horizSpeed;
 
   if (passed && sp.wouldHitStandingLow[fighter.id]) {
     sp.jumpDodgeChecked[fighter.id] = true;
@@ -348,58 +694,114 @@ export function evaluateJumpNearMiss3D(sp: SpearEntity, fighter: FighterState): 
   return false;
 }
 
-export function splitTripleSpear3D(sp: SpearEntity): SpearEntity[] {
-  if (sp.weapon !== 'triple' || sp.hasSplit || !sp.active) return [];
-  sp.hasSplit = true;
+export type ObstacleHitResultKind =
+  | 'none'
+  | 'shield_block'
+  | 'shield_break'
+  | 'barrel_explode'
+  | 'cover_block'
+  | 'cover_wallbang';
 
-  const speed = Math.hypot(sp.vx, sp.vy, sp.vz);
-  const baseYaw = Math.atan2(sp.vx, sp.vz);
-  const basePitch = Math.asin(Math.max(-0.98, Math.min(0.98, sp.vy / Math.max(1e-4, speed))));
-  const offsets = [-0.075, 0.075];
-
-  return offsets.map((dyaw) => {
-    const y = baseYaw + dyaw;
-    const cosP = Math.cos(basePitch);
-    return {
-      ...sp,
-      id: nextSpearId++,
-      vx: Math.sin(y) * cosP * speed,
-      vy: Math.sin(basePitch) * speed,
-      vz: Math.cos(y) * cosP * speed,
-      hasSplit: true,
-      trail: [{ x: sp.x, y: sp.y, z: sp.z }],
-      nearMissChecked: { p1: false, p2: false },
-      wouldHitUpright: { p1: false, p2: false },
-      minLeaningDist: { p1: Infinity, p2: Infinity },
-      jumpDodgeChecked: { p1: false, p2: false },
-      wouldHitStandingLow: { p1: false, p2: false },
-    };
-  });
+export interface ObstacleSweepProbe {
+  hit: boolean;
+  tEnter: number;
+  tExit: number;
+  hitPoint: Vec3;
+  exitPoint: Vec3;
+  thickness: number;
 }
 
-export function testSpearObstacle3D(
-  sp: SpearEntity,
-  obs: ObstacleEntity
-): 'none' | 'ricochet' | 'shield_block' | 'shield_break' | 'barrel_explode' {
-  if (!sp.active || !obs.alive) return 'none';
-  const tip = getSpearSegment3D(sp).tip;
+/**
+ * Pure non-mutating swept AABB probe for ordering bullet hits against cover walls, obstacles, and fighters.
+ */
+export function probeSpearObstacle3D(sp: SpearEntity, obs: ObstacleEntity): ObstacleSweepProbe {
+  const zero: Vec3 = { x: sp.x, y: sp.y, z: sp.z };
+  if (!sp.active || sp.deflected || !obs.alive) {
+    return { hit: false, tEnter: 1, tExit: 1, hitPoint: zero, exitPoint: zero, thickness: 0 };
+  }
+  if (sp.penetratedObstacleIds.includes(obs.id)) {
+    return { hit: false, tEnter: 1, tExit: 1, hitPoint: zero, exitPoint: zero, thickness: 0 };
+  }
 
-  const inX = Math.abs(tip.x - obs.x) <= obs.width * 0.5 + 0.12;
-  const inY = Math.abs(tip.y - obs.y) <= obs.height * 0.5 + 0.12;
-  const inZ = Math.abs(tip.z - obs.z) <= obs.depth * 0.5 + 0.55;
-  if (!inX || !inY || !inZ) return 'none';
+  const seg = getSpearSweptSegment3D(sp);
+  const pad = isSolidCover(obs) ? 0.025 : 0.07;
+
+  const min: Vec3 = {
+    x: obs.x - obs.width * 0.5 - pad,
+    y: obs.y - obs.height * 0.5 - pad,
+    z: obs.z - obs.depth * 0.5 - pad,
+  };
+  const max: Vec3 = {
+    x: obs.x + obs.width * 0.5 + pad,
+    y: obs.y + obs.height * 0.5 + pad,
+    z: obs.z + obs.depth * 0.5 + pad,
+  };
+
+  const res = segmentIntersectsAABB3DFull(seg.a, seg.b, min, max);
+  if (!res.hit) {
+    return { hit: false, tEnter: 1, tExit: 1, hitPoint: zero, exitPoint: zero, thickness: 0 };
+  }
+
+  const dx = seg.b.x - seg.a.x;
+  const dy = seg.b.y - seg.a.y;
+  const dz = seg.b.z - seg.a.z;
+  const segLen = Math.hypot(dx, dy, dz);
+  const hitPoint: Vec3 = {
+    x: seg.a.x + dx * res.tEnter,
+    y: seg.a.y + dy * res.tEnter,
+    z: seg.a.z + dz * res.tEnter,
+  };
+  const exitPoint: Vec3 = {
+    x: seg.a.x + dx * res.tExit,
+    y: seg.a.y + dy * res.tExit,
+    z: seg.a.z + dz * res.tExit,
+  };
+  const thickness = Math.max(0.05, (res.tExit - res.tEnter) * segLen);
+  return { hit: true, tEnter: res.tEnter, tExit: res.tExit, hitPoint, exitPoint, thickness };
+}
+
+/**
+ * Resolves a confirmed bullet-vs-obstacle collision, including CS2 thickness-based pistol wallbangs!
+ */
+export function resolveSpearObstacleHit3D(
+  sp: SpearEntity,
+  obs: ObstacleEntity,
+  probe: ObstacleSweepProbe
+): ObstacleHitResultKind {
+  if (!probe.hit) return 'none';
 
   if (obs.kind === 'barrel') {
     obs.alive = false;
     sp.active = false;
+    sp.x = probe.hitPoint.x;
+    sp.y = probe.hitPoint.y;
+    sp.z = probe.hitPoint.z;
     return 'barrel_explode';
   }
 
-  if (obs.kind === 'ricochet') {
-    sp.vz = -sp.vz * 0.85;
-    sp.vy = Math.abs(sp.vy) * 0.6 + 2.5;
-    obs.flashTimer = 0.2;
-    return 'ricochet';
+  if (isSolidCover(obs)) {
+    obs.flashTimer = 0.08;
+    const penPower = WEAPON_PENETRATION_M[sp.weapon] + (sp.overcharged ? 0.35 : 0);
+    // Allow at most 1 wallbang penetration per pistol bullet; heavy walls or steep angles stop the round cold!
+    if (!sp.wallbanged && probe.thickness < penPower) {
+      const retain = Math.max(0.18, Math.min(0.68, 1 - probe.thickness / penPower));
+      sp.damage = Math.max(4, Math.round(sp.damage * retain));
+      sp.wallbanged = true;
+      sp.penetratedObstacleIds.push(obs.id);
+      sp.overcharged = false;
+      sp.clashPower = Math.max(1, sp.clashPower - 1);
+      return 'cover_wallbang';
+    }
+    sp.active = false;
+    sp.stuck = false;
+    sp.age = 99;
+    sp.x = probe.hitPoint.x;
+    sp.y = probe.hitPoint.y;
+    sp.z = probe.hitPoint.z;
+    sp.vx = 0;
+    sp.vy = 0;
+    sp.vz = 0;
+    return 'cover_block';
   }
 
   obs.flashTimer = 0.18;
@@ -413,6 +815,168 @@ export function testSpearObstacle3D(
   }
   deflectSpear3D(sp, sp.vx >= 0 ? -1 : 1);
   return 'shield_block';
+}
+
+export function testSpearObstacle3D(sp: SpearEntity, obs: ObstacleEntity): ObstacleHitResultKind {
+  const probe = probeSpearObstacle3D(sp, obs);
+  return resolveSpearObstacleHit3D(sp, obs, probe);
+}
+
+export function testSpearHitsPowerup3D(sp: SpearEntity, pu: PowerupEntity): boolean {
+  if (!sp.active || sp.deflected || sp.stuck || !pu.alive || sp.owner !== 'p1') return false;
+  const seg = getSpearSweptSegment3D(sp);
+  const hitR = pu.radius + 0.12;
+  return pointToSegment3DDistSq({ x: pu.x, y: pu.y, z: pu.z }, seg.a, seg.b) <= hitR * hitR;
+}
+
+export interface WorldRaycastResult {
+  point: Vec3;
+  kind: 'bullet' | 'obstacle' | 'enemy' | 'powerup' | 'none';
+  distance: number;
+}
+
+/**
+ * Raycasts from the camera crosshair ray against incoming enemy bullets (for accurate close-range parries),
+ * floating powerup drops, living 3D obstacles, and enemies.
+ */
+export function raycastCrosshairTarget3D(params: {
+  origin: Vec3;
+  dir: Vec3;
+  maxDist: number;
+  enemies: FighterState[];
+  obstacles: ObstacleEntity[];
+  spears: SpearEntity[];
+  powerups?: PowerupEntity[];
+  defaultZ: number;
+}): WorldRaycastResult {
+  const { origin, dir, maxDist, enemies, obstacles, spears, powerups = [], defaultZ } = params;
+  const end: Vec3 = {
+    x: origin.x + dir.x * maxDist,
+    y: origin.y + dir.y * maxDist,
+    z: origin.z + dir.z * maxDist,
+  };
+
+  let bestDist = maxDist;
+  let bestKind: WorldRaycastResult['kind'] = 'none';
+  let bestPoint: Vec3 | null = null;
+
+  // 1. Incoming enemy bullets along crosshair ray (eliminates close-range parry parallax!)
+  for (const sp of spears) {
+    if (!sp.active || sp.deflected || sp.owner === 'p1') continue;
+    const toX = sp.x - origin.x;
+    const toY = sp.y - origin.y;
+    const toZ = sp.z - origin.z;
+    const proj = toX * dir.x + toY * dir.y + toZ * dir.z;
+    if (proj <= 1.2 || proj >= bestDist) continue;
+    const cx = origin.x + dir.x * proj;
+    const cy = origin.y + dir.y * proj;
+    const cz = origin.z + dir.z * proj;
+    const perpDistSq = (sp.x - cx) ** 2 + (sp.y - cy) ** 2 + (sp.z - cz) ** 2;
+    if (perpDistSq <= 0.34 * 0.34) {
+      bestDist = proj;
+      bestKind = 'bullet';
+      bestPoint = { x: sp.x, y: sp.y, z: sp.z };
+    }
+  }
+
+  // 1b. Floating supply powerup crates in enemy zone
+  for (const pu of powerups) {
+    if (!pu.alive) continue;
+    const toX = pu.x - origin.x;
+    const toY = pu.y - origin.y;
+    const toZ = pu.z - origin.z;
+    const proj = toX * dir.x + toY * dir.y + toZ * dir.z;
+    if (proj <= 1.5 || proj >= bestDist) continue;
+    const cx = origin.x + dir.x * proj;
+    const cy = origin.y + dir.y * proj;
+    const cz = origin.z + dir.z * proj;
+    const hitR = pu.radius + 0.14;
+    const perpDistSq = (pu.x - cx) ** 2 + (pu.y - cy) ** 2 + (pu.z - cz) ** 2;
+    if (perpDistSq <= hitR * hitR) {
+      bestDist = proj;
+      bestKind = 'powerup';
+      bestPoint = { x: pu.x, y: pu.y, z: pu.z };
+    }
+  }
+
+  // 2. Living 3D obstacles (shields & explosive barrels)
+  for (const obs of obstacles) {
+    if (!obs.alive) continue;
+    const min: Vec3 = {
+      x: obs.x - obs.width * 0.5,
+      y: obs.y - obs.height * 0.5,
+      z: obs.z - obs.depth * 0.5,
+    };
+    const max: Vec3 = {
+      x: obs.x + obs.width * 0.5,
+      y: obs.y + obs.height * 0.5,
+      z: obs.z + obs.depth * 0.5,
+    };
+    const res = segmentIntersectsAABB3D(origin, end, min, max);
+    if (res.hit) {
+      const d = res.t * maxDist;
+      if (d > 0.5 && d < bestDist) {
+        bestDist = d;
+        bestKind = 'obstacle';
+        bestPoint = {
+          x: origin.x + dir.x * d,
+          y: origin.y + dir.y * d,
+          z: origin.z + dir.z * d,
+        };
+      }
+    }
+  }
+
+  // 3. Living enemies (bounding box around fighter silhouette)
+  for (const e of enemies) {
+    if (!e.alive) continue;
+    const s = e.scale;
+    const min: Vec3 = {
+      x: e.x - 0.55 * s,
+      y: e.groundY + e.jumpY,
+      z: e.z - 0.55 * s,
+    };
+    const max: Vec3 = {
+      x: e.x + 0.55 * s,
+      y: e.groundY + e.jumpY + 2.05 * s,
+      z: e.z + 0.55 * s,
+    };
+    const res = segmentIntersectsAABB3D(origin, end, min, max);
+    if (res.hit) {
+      const d = res.t * maxDist;
+      if (d > 0.5 && d < bestDist) {
+        bestDist = d;
+        bestKind = 'enemy';
+        bestPoint = {
+          x: origin.x + dir.x * d,
+          y: origin.y + dir.y * d,
+          z: origin.z + dir.z * d,
+        };
+      }
+    }
+  }
+
+  if (bestPoint) {
+    return { point: bestPoint, kind: bestKind, distance: bestDist };
+  }
+
+  // Fallback: 360° ray projection (hits arena floor if aiming downward, otherwise projects forward along aim ray)
+  let fallbackDist = Math.min(maxDist, 55);
+  if (dir.y < -0.02) {
+    const floorT = (0.08 - origin.y) / dir.y;
+    if (floorT > 1 && floorT < fallbackDist) fallbackDist = floorT;
+  } else if (dir.z > 0.35 && defaultZ > origin.z + 2) {
+    fallbackDist = Math.max(4, Math.min(maxDist, (defaultZ - origin.z) / dir.z));
+  }
+  return {
+    point: {
+      x: origin.x + dir.x * fallbackDist,
+      y: Math.max(0.08, origin.y + dir.y * fallbackDist),
+      z: origin.z + dir.z * fallbackDist,
+    },
+    kind: 'none',
+    distance: fallbackDist,
+  };
 }
 
 export function predictTrajectoryPoints3D(

@@ -16,7 +16,7 @@
 
       <!-- Live Gameplay HUD -->
       <div id="hud" class="hud hidden">
-        <!-- Single sleek top bar -->
+        <!-- Sleek Top Telemetry Bar -->
         <div class="hud-top">
           <div class="fighter-hud left">
             <div class="hud-label-row">
@@ -24,35 +24,32 @@
                 <span id="p1-name" class="fighter-name neon-green">NEO</span>
                 <span id="p1-armor" class="armor-pips"></span>
               </div>
-              <span id="p1-hp-text" class="hp-text">100</span>
+              <span id="p1-hp-text" class="hp-text">240</span>
             </div>
             <div class="hp-track skewed-left">
               <div id="p1-hp-fill" class="hp-fill hp-p1"></div>
             </div>
             <div class="hud-sub-left">
-              <div class="credit-chip">
-                <svg viewBox="0 0 16 16" class="ico-xs" aria-hidden="true">
-                  <polygon points="8,1 14,5 14,11 8,15 2,11 2,5" fill="currentColor" />
-                </svg>
-                <span id="hud-coins">0</span>
+              <div id="buff-chip" class="buff-chip hidden">
+                <span id="buff-label">MINIGUN 10.0s</span>
               </div>
             </div>
           </div>
 
           <div class="hud-center">
-            <div id="wave-badge" class="wave-badge">WAVE 1</div>
-            <div class="wind-gauge" title="Dodge Streak">
-              <div class="wind-bar-wrap">
-                <div id="wind-bar-fill" class="wind-bar-fill"></div>
+            <div id="wave-badge" class="wave-badge">1v1 • W1</div>
+            <div class="streak-gauge" title="Dodge & Clash Streak">
+              <div class="streak-bar-wrap">
+                <div id="streak-bar-fill" class="streak-bar-fill"></div>
               </div>
-              <span id="wind-badge" class="wind-text">READY</span>
+              <span id="streak-badge" class="streak-text">READY</span>
             </div>
             <div id="score-badge" class="score-badge">0 PTS</div>
           </div>
 
           <div class="fighter-hud right">
             <div class="hud-label-row">
-              <span id="p2-hp-text" class="hp-text">100</span>
+              <span id="p2-hp-text" class="hp-text">160</span>
               <div class="fighter-id-group">
                 <span id="p2-armor" class="armor-pips"></span>
                 <span id="p2-name" class="fighter-name neon-pink">SENTINEL</span>
@@ -67,9 +64,9 @@
                 class="mini-ico-btn"
                 type="button"
                 aria-label="Toggle Fullscreen"
-                title="Fullscreen (locks Ctrl+W)"
+                title="Fullscreen (also available in Pause Menu [ESC])"
               >
-                <svg viewBox="0 0 24 24" class="ico-sm" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <svg viewBox="0 0 24 24" class="ico-sm" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <polyline points="15 3 21 3 21 9" />
                   <polyline points="9 21 3 21 3 15" />
                   <line x1="21" y1="3" x2="14" y2="10" />
@@ -77,19 +74,19 @@
                 </svg>
               </button>
               <button id="btn-audio" class="mini-ico-btn" type="button" aria-label="Toggle Sound" title="Toggle Sound">
-                <svg id="ico-audio-on" viewBox="0 0 24 24" class="ico-sm" fill="none" stroke="currentColor" stroke-width="2.2">
+                <svg id="ico-audio-on" viewBox="0 0 24 24" class="ico-sm" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                   <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none" />
                   <path d="M15.5 8.5a5 5 0 0 1 0 7" stroke-linecap="round" />
                   <path d="M18.8 5.8a9 9 0 0 1 0 12.4" stroke-linecap="round" />
                 </svg>
-                <svg id="ico-audio-off" viewBox="0 0 24 24" class="ico-sm hidden" fill="none" stroke="currentColor" stroke-width="2.2">
+                <svg id="ico-audio-off" viewBox="0 0 24 24" class="ico-sm hidden" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
                   <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor" stroke="none" />
                   <line x1="22" y1="9" x2="16" y2="15" stroke-linecap="round" />
                   <line x1="16" y1="9" x2="22" y2="15" stroke-linecap="round" />
                 </svg>
               </button>
-              <button id="btn-pause" class="mini-ico-btn" type="button" aria-label="Pause" title="Pause [ESC]">
-                <svg viewBox="0 0 24 24" class="ico-sm" fill="currentColor">
+              <button id="btn-pause" class="mini-ico-btn" type="button" aria-label="Pause" title="Pause [ESC / P]">
+                <svg viewBox="0 0 24 24" class="ico-sm" fill="currentColor" aria-hidden="true">
                   <rect x="6" y="4" width="4" height="16" rx="1" />
                   <rect x="14" y="4" width="4" height="16" rx="1" />
                 </svg>
@@ -98,119 +95,112 @@
           </div>
         </div>
 
-        <!-- Bottom Ergonomic Thumb Controls -->
+        <!-- Bottom Ergonomic 2-Tier HUD (0px overflow on 360px Mobile & Ultra-Clean on Desktop!) -->
         <div class="hud-bottom">
-          <!-- Left Thumb: Mobile Touch D-Pad (touch devices only) + Matrix Dodge + CS Jump & Crouch -->
-          <div class="thumb-zone left">
-            <div id="touch-move-pad" class="touch-dpad" aria-label="Movement Controls">
-              <button id="btn-move-up" class="dpad-btn up" type="button" aria-label="Move Forward">▲</button>
-              <button id="btn-move-left" class="dpad-btn left" type="button" aria-label="Strafe Left">◀</button>
-              <button id="btn-move-right" class="dpad-btn right" type="button" aria-label="Strafe Right">▶</button>
-              <button id="btn-move-down" class="dpad-btn down" type="button" aria-label="Move Back">▼</button>
-            </div>
-            <button id="btn-dodge-p1" class="dodge-pad p1" type="button" aria-label="Matrix Dodge">
-              <svg class="stamina-svg" viewBox="0 0 100 100" aria-hidden="true">
-                <circle class="stamina-bg" cx="50" cy="50" r="44" />
-                <circle id="p1-stamina-ring" class="stamina-arc p1" cx="50" cy="50" r="44" />
-              </svg>
-              <div class="dodge-inner">
-                <svg viewBox="0 0 32 32" class="dodge-glyph" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <circle cx="9" cy="14" r="3.2" />
-                  <path d="M12 16 L19 19 L22 27" />
-                  <path d="M19 19 L26 27" />
-                  <path d="M15 17 L11 23" />
-                  <line x1="28" y1="9" x2="5" y2="9" stroke-dasharray="3 3" stroke-width="1.8" opacity="0.85" />
-                </svg>
-                <span class="dodge-label">MATRIX</span>
-                <span class="key-cap">RMB / SHIFT</span>
+          <!-- Tier 1: Compact Weapon Dock + Desktop Stamina/Keybind Strip -->
+          <div class="hud-bottom-tier1">
+            <div id="desktop-status-bar" class="desktop-status-bar">
+              <div class="stamina-bar-chip" title="Matrix Bullet-Time Stamina [SHIFT]">
+                <span class="stamina-tag">MATRIX</span>
+                <div class="stamina-track">
+                  <div id="desktop-stamina-fill" class="stamina-fill"></div>
+                </div>
+                <span class="key-pill">SHIFT</span>
               </div>
-            </button>
-            <div class="cs-action-stack">
-              <button id="btn-jump-p1" class="cs-btn p1" type="button" title="Jump [SPACE / MMB]">
-                <svg viewBox="0 0 16 16" class="ico-xs" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="3,10 8,4 13,10" />
-                </svg>
-                <span>JUMP</span>
-                <span class="cs-key">SPC</span>
-              </button>
-              <button id="btn-crouch-p1" class="cs-btn p1" type="button" title="Crouch [C / ALT / CTRL in Fullscreen]">
-                <svg viewBox="0 0 16 16" class="ico-xs" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <polyline points="3,6 8,12 13,6" />
-                </svg>
-                <span>CROUCH</span>
-                <span class="cs-key">C</span>
+              <div class="desktop-key-hints">
+                <span class="key-pill">Q LAST</span>
+                <span class="key-pill">R RELOAD</span>
+                <span class="key-pill">SPC JUMP</span>
+                <span class="key-pill">C CROUCH</span>
+                <span class="key-pill">ESC PAUSE</span>
+              </div>
+              <button id="desktop-laser-chip" class="laser-chip hidden" type="button" title="Overdrive Laser Aim [L]">
+                <span id="desktop-laser-text">[L] LASER AD</span>
               </button>
             </div>
+            <div id="weapon-bar" class="weapon-dock"></div>
           </div>
 
-          <!-- Center: Compact Icon Weapon Dock -->
-          <div id="weapon-bar" class="weapon-dock"></div>
+          <!-- Tier 2: Mobile Touch Controls ONLY (Hidden on Desktop pointer:fine!) -->
+          <div class="touch-controls-row">
+            <!-- Left Thumb: Smooth 360° Virtual Joystick -->
+            <div id="touch-joystick" class="touch-joystick" role="application" aria-label="Movement Joystick">
+              <div class="joystick-ring"></div>
+              <div id="touch-joystick-knob" class="joystick-knob"></div>
+            </div>
 
-          <!-- Right Thumb: Tactical Laser Skill (Endless) OR Player 2 Dodge Pad (1v1 Local) -->
-          <div class="thumb-zone right">
-            <button id="btn-laser-ad" class="skill-pad" type="button" title="Laser Aim (Rewarded Ad)">
-              <svg viewBox="0 0 24 24" class="ico-md" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <circle cx="12" cy="12" r="7" />
-                <circle cx="12" cy="12" r="2" fill="currentColor" />
-                <line x1="12" y1="2" x2="12" y2="6" />
-                <line x1="12" y1="18" x2="12" y2="22" />
-                <line x1="2" y1="12" x2="6" y2="12" />
-                <line x1="18" y1="12" x2="22" y2="12" />
-              </svg>
-              <span id="laser-label" class="skill-label">LASER</span>
-              <span id="laser-badge" class="ad-pill">AD</span>
-            </button>
+            <!-- Right Thumb: Laser Pill + Jump/Crouch + Matrix + Dedicated Fire -->
+            <div class="touch-right-wrap">
+              <button id="btn-laser-ad" class="laser-pill-mobile hidden" type="button" title="Overdrive Laser (Rewarded Ad)">
+                <span id="laser-label">LASER</span>
+                <span id="laser-badge" class="ad-pill">AD</span>
+              </button>
 
-            <div id="dodge-zone-p2" class="p2-action-cluster hidden">
-              <div class="cs-action-stack">
-                <button id="btn-jump-p2" class="cs-btn p2" type="button" title="P2 Jump [/]">
-                  <svg viewBox="0 0 16 16" class="ico-xs" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="3,10 8,4 13,10" />
+              <div class="touch-action-cluster">
+                <div class="cs-action-stack">
+                  <button id="btn-jump-p1" class="cs-btn p1" type="button" aria-label="Jump">
+                    <svg viewBox="0 0 16 16" class="ico-xs" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="3,10 8,4 13,10" />
+                    </svg>
+                    <span>JMP</span>
+                  </button>
+                  <button id="btn-crouch-p1" class="cs-btn p1" type="button" aria-label="Crouch">
+                    <svg viewBox="0 0 16 16" class="ico-xs" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="3,6 8,12 13,6" />
+                    </svg>
+                    <span>DUCK</span>
+                  </button>
+                </div>
+
+                <button id="btn-dodge-p1" class="dodge-pad p1" type="button" aria-label="Matrix Dodge">
+                  <svg class="stamina-svg" viewBox="0 0 100 100" aria-hidden="true">
+                    <circle class="stamina-bg" cx="50" cy="50" r="44" />
+                    <circle id="p1-stamina-ring" class="stamina-arc p1" cx="50" cy="50" r="44" />
                   </svg>
-                  <span>JUMP</span>
-                  <span class="cs-key">/</span>
+                  <div class="dodge-inner">
+                    <svg viewBox="0 0 32 32" class="dodge-glyph" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <circle cx="9" cy="14" r="3.2" />
+                      <path d="M12 16 L19 19 L22 27" />
+                      <path d="M19 19 L26 27" />
+                      <path d="M15 17 L11 23" />
+                      <line x1="28" y1="9" x2="5" y2="9" stroke-dasharray="3 3" stroke-width="1.8" opacity="0.85" />
+                    </svg>
+                    <span class="dodge-label">MATRIX</span>
+                  </div>
                 </button>
-                <button id="btn-crouch-p2" class="cs-btn p2" type="button" title="P2 Crouch [R-CTRL]">
-                  <svg viewBox="0 0 16 16" class="ico-xs" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <polyline points="3,6 8,12 13,6" />
+
+                <button id="btn-fire-p1" class="fire-pad" type="button" aria-label="Fire Weapon">
+                  <svg viewBox="0 0 24 24" class="ico-md" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true">
+                    <circle cx="12" cy="12" r="7" />
+                    <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+                    <line x1="12" y1="2" x2="12" y2="6" />
+                    <line x1="12" y1="18" x2="12" y2="22" />
+                    <line x1="2" y1="12" x2="6" y2="12" />
+                    <line x1="18" y1="12" x2="22" y2="12" />
                   </svg>
-                  <span>CROUCH</span>
-                  <span class="cs-key">RCTRL</span>
+                  <span class="fire-label">FIRE</span>
                 </button>
               </div>
-              <button id="btn-dodge-p2" class="dodge-pad p2" type="button" aria-label="Player 2 Matrix Dodge">
-                <svg class="stamina-svg" viewBox="0 0 100 100" aria-hidden="true">
-                  <circle class="stamina-bg" cx="50" cy="50" r="44" />
-                  <circle id="p2-stamina-ring" class="stamina-arc p2" cx="50" cy="50" r="44" />
-                </svg>
-                <div class="dodge-inner">
-                  <svg viewBox="0 0 32 32" class="dodge-glyph" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <circle cx="23" cy="14" r="3.2" />
-                    <path d="M20 16 L13 19 L10 27" />
-                    <path d="M13 19 L6 27" />
-                    <path d="M17 17 L21 23" />
-                    <line x1="4" y1="9" x2="27" y2="9" stroke-dasharray="3 3" stroke-width="1.8" opacity="0.85" />
-                  </svg>
-                  <span class="dodge-label">MATRIX</span>
-                  <span class="key-cap">ENTER</span>
-                </div>
-              </button>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- Main Menu Overlay (Transparent backdrop reveals live AI duel!) -->
+      <!-- Main Menu Overlay -->
       <div id="menu-overlay" class="overlay menu-backdrop">
         <div class="panel menu-panel">
-          <div class="live-tag">
-            <span class="live-dot"></span>
-            NEON CYBER DUEL
+          <div class="menu-top-strip">
+            <div class="live-tag">
+              <span class="live-dot"></span>
+              NEON CYBER DUEL
+            </div>
+            <div class="menu-util-btns">
+              <button id="btn-menu-audio" class="chip-btn" type="button">SOUND: ON</button>
+            </div>
           </div>
 
-          <!-- Custom Geometric Cyberpunk Wordmark (Zero External Fonts) -->
-          <div class="hero-logo" aria-label="MATRIX SPEAR">
-            <svg viewBox="0 0 420 92" class="logo-svg" role="img" aria-label="MATRIX SPEAR">
+          <div class="hero-logo" aria-label="MATRIX DUEL">
+            <svg viewBox="0 0 420 92" class="logo-svg" role="img" aria-label="MATRIX DUEL">
               <defs>
                 <linearGradient id="logoGrad1" x1="0%" y1="0%" x2="100%" y2="0%">
                   <stop offset="0%" stop-color="#00ff9c" />
@@ -229,15 +219,16 @@
                   </feMerge>
                 </filter>
               </defs>
-              <line x1="22" y1="49" x2="398" y2="49" stroke="#00ff9c" stroke-opacity="0.35" stroke-width="1.5" />
-              <polygon points="392,45 412,49 392,53 396,49" fill="#00ff9c" />
+              <line x1="28" y1="49" x2="392" y2="49" stroke="#00ff9c" stroke-opacity="0.38" stroke-width="1.5" />
+              <circle cx="394" cy="49" r="3" fill="#00ff9c" />
+              <circle cx="26" cy="49" r="3" fill="#00e5ff" />
               <text
                 x="210"
                 y="40"
                 text-anchor="middle"
                 fill="url(#logoGrad1)"
                 filter="url(#logoGlow)"
-                font-family="'Eurostile', 'Bank Gothic', 'Trebuchet MS', system-ui, sans-serif"
+                font-family="'Bahnschrift', 'Trebuchet MS', system-ui, sans-serif"
                 font-weight="900"
                 font-size="40"
                 letter-spacing="10"
@@ -247,15 +238,15 @@
                 y="80"
                 text-anchor="middle"
                 fill="url(#logoGrad2)"
-                font-family="'Eurostile', 'Bank Gothic', 'Trebuchet MS', system-ui, sans-serif"
+                font-family="'Bahnschrift', 'Trebuchet MS', system-ui, sans-serif"
                 font-weight="900"
                 font-size="30"
-                letter-spacing="18"
+                letter-spacing="16"
               >DUEL</text>
             </svg>
           </div>
 
-          <div class="stats-strip">
+          <div class="stats-strip stats-strip-2">
             <div class="stat-box">
               <span class="stat-label">BEST SCORE</span>
               <span id="menu-best-score" class="stat-value">0</span>
@@ -264,14 +255,10 @@
               <span class="stat-label">BEST WAVE</span>
               <span id="menu-best-wave" class="stat-value neon-cyan">1</span>
             </div>
-            <div class="stat-box">
-              <span class="stat-label">CREDITS</span>
-              <span id="menu-coins" class="stat-value neon-gold">0</span>
-            </div>
           </div>
 
-          <div class="aim-toggle-row">
-            <span class="aim-toggle-label">DIFFICULTY</span>
+          <div class="setting-row">
+            <span class="setting-label">DIFFICULTY</span>
             <div class="segmented" role="group" aria-label="Bot Difficulty">
               <button id="btn-diff-easy" class="seg-btn diff-easy" type="button">EASY</button>
               <button id="btn-diff-medium" class="seg-btn diff-medium active" type="button">MEDIUM</button>
@@ -288,70 +275,63 @@
             </button>
 
             <div class="menu-secondary-row">
-              <button id="btn-play-local" class="btn btn-secondary" type="button">
+              <button id="btn-play-duel" class="btn btn-secondary" type="button">
                 <svg viewBox="0 0 24 24" class="ico-sm" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                  <circle cx="8" cy="8" r="3" />
-                  <circle cx="16" cy="8" r="3" />
-                  <path d="M3 19c0-3 2.5-5 5-5s5 2 5 5" />
-                  <path d="M13 15c1-.7 2-.9 3-.9 2.5 0 5 2 5 4.9" />
+                  <circle cx="12" cy="12" r="8" />
+                  <circle cx="12" cy="12" r="2.5" fill="currentColor" />
                 </svg>
-                1v1 DUEL
+                1v1 ARENA
               </button>
-              <button id="btn-open-arsenal" class="btn btn-outline" type="button">
-                <svg viewBox="0 0 24 24" class="ico-sm" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
-                  <path d="M12 2l7 4v6c0 5-3.2 8.8-7 10-3.8-1.2-7-5-7-10V6l7-4z" />
+              <button id="btn-open-settings" class="btn btn-outline" type="button">
+                <svg viewBox="0 0 24 24" class="ico-sm" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="3" />
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
                 </svg>
-                ARSENAL
+                SETTINGS
               </button>
             </div>
-          </div>
-
-          <div class="quick-legend">
-            <span class="legend-item"><b class="neon-green">WASD</b> Move</span>
-            <span class="legend-sep">•</span>
-            <span class="legend-item"><b class="neon-cyan">MOUSE + LMB</b> Aim &amp; Shoot</span>
-            <span class="legend-sep">•</span>
-            <span class="legend-item"><b class="neon-gold">SPACE / C</b> Jump &amp; Crouch</span>
-            <span class="legend-sep">•</span>
-            <span class="legend-item"><b class="neon-pink">RMB / SHIFT</b> Matrix</span>
           </div>
         </div>
       </div>
 
-      <!-- Arsenal Overlay -->
-      <div id="arsenal-overlay" class="overlay hidden">
-        <div class="panel arsenal-panel">
-          <div class="panel-header">
-            <h2 class="panel-title neon-cyan">ARSENAL</h2>
-            <div class="credit-chip large">
-              <svg viewBox="0 0 16 16" class="ico-xs" aria-hidden="true">
-                <polygon points="8,1 14,5 14,11 8,15 2,11 2,5" fill="currentColor" />
-              </svg>
-              <span id="arsenal-coins">0</span>
+      <!-- Settings Overlay (Accessible from Main Menu) -->
+      <div id="settings-overlay" class="overlay hidden">
+        <div class="panel compact-panel">
+          <h2 class="panel-title neon-cyan">SETTINGS</h2>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <span class="setting-label">AIM SENSITIVITY</span>
+              <span id="val-sens-menu" class="slider-val">1.00x</span>
             </div>
+            <input id="slider-sens-menu" class="neon-slider" type="range" min="0.3" max="2.5" step="0.05" value="1.0" />
           </div>
 
-          <div class="arsenal-section">
-            <div class="section-label">TACTICAL AMMO</div>
-            <div id="arsenal-weapons" class="arsenal-grid"></div>
+          <div class="slider-row">
+            <div class="slider-head">
+              <span class="setting-label">MASTER VOLUME</span>
+              <span id="val-vol-menu" class="slider-val">85%</span>
+            </div>
+            <input id="slider-vol-menu" class="neon-slider" type="range" min="0" max="1" step="0.05" value="0.85" />
           </div>
 
-          <div class="arsenal-section">
-            <div class="section-label">NEON SUIT PALETTE</div>
-            <div id="arsenal-skins" class="skin-grid"></div>
+          <div class="settings-section">
+            <span class="setting-label">SUIT COLOR</span>
+            <div id="settings-skins" class="skin-grid"></div>
           </div>
 
-          <button id="btn-close-arsenal" class="btn btn-primary" type="button">BACK TO GRID</button>
+          <button id="btn-settings-fullscreen" class="btn btn-outline" type="button">TOGGLE FULLSCREEN</button>
+          <button id="btn-close-settings" class="btn btn-primary" type="button">DONE</button>
         </div>
       </div>
 
-      <!-- Pause Overlay -->
+      <!-- Pause Overlay (Includes Audio, Fullscreen, Sensitivity & Volume for Pointer-Lock Desktop!) -->
       <div id="pause-overlay" class="overlay hidden">
         <div class="panel compact-panel">
           <h2 class="panel-title neon-green">PAUSED</h2>
 
-          <div class="aim-toggle-row">
-            <span class="aim-toggle-label">DIFFICULTY</span>
+          <div class="setting-row">
+            <span class="setting-label">DIFFICULTY</span>
             <div class="segmented" role="group" aria-label="Bot Difficulty">
               <button id="btn-pause-diff-easy" class="seg-btn diff-easy" type="button">EASY</button>
               <button id="btn-pause-diff-medium" class="seg-btn diff-medium active" type="button">MEDIUM</button>
@@ -359,8 +339,29 @@
             </div>
           </div>
 
+          <div class="slider-row">
+            <div class="slider-head">
+              <span class="setting-label">AIM SENSITIVITY</span>
+              <span id="val-sens-pause" class="slider-val">1.00x</span>
+            </div>
+            <input id="slider-sens-pause" class="neon-slider" type="range" min="0.3" max="2.5" step="0.05" value="1.0" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-head">
+              <span class="setting-label">VOLUME</span>
+              <span id="val-vol-pause" class="slider-val">85%</span>
+            </div>
+            <input id="slider-vol-pause" class="neon-slider" type="range" min="0" max="1" step="0.05" value="0.85" />
+          </div>
+
+          <div class="menu-secondary-row full-width">
+            <button id="btn-pause-audio" class="btn btn-outline btn-sm" type="button">SOUND: ON</button>
+            <button id="btn-pause-fullscreen" class="btn btn-outline btn-sm" type="button">FULLSCREEN</button>
+          </div>
+
           <div class="menu-cta-stack">
-            <button id="btn-resume" class="btn btn-primary" type="button">RESUME</button>
+            <button id="btn-resume" class="btn btn-primary" type="button">RESUME [ESC]</button>
             <div class="menu-secondary-row">
               <button id="btn-restart-pause" class="btn btn-secondary" type="button">RESTART</button>
               <button id="btn-menu-pause" class="btn btn-outline" type="button">MENU</button>
@@ -377,11 +378,8 @@
           <div id="gameover-stats" class="stats-strip"></div>
 
           <div class="menu-cta-stack">
-            <button id="btn-revive-ad" class="btn btn-gold" type="button">
+            <button id="btn-revive-ad" class="btn btn-gold hidden" type="button">
               REVIVE + SHIELD <span class="ad-pill dark">AD</span>
-            </button>
-            <button id="btn-double-coins-ad" class="btn btn-cyan" type="button">
-              DOUBLE CREDITS <span class="ad-pill dark">AD</span>
             </button>
             <div class="menu-secondary-row">
               <button id="btn-play-again" class="btn btn-primary" type="button">RETRY</button>
@@ -396,7 +394,7 @@
         <div class="panel compact-panel">
           <div class="badge-chip">LOCAL AD PREVIEW</div>
           <h2 class="panel-title neon-cyan">REWARDED AD</h2>
-          <p id="mock-ad-desc" class="subtitle">Simulating YouTube Playables Rewarded Ad...</p>
+          <p id="mock-ad-desc" class="subtitle">Simulating Rewarded Ad...</p>
           <div class="hp-track" style="height: 10px;">
             <div id="mock-ad-progress" class="hp-fill hp-p1" style="width: 0%"></div>
           </div>

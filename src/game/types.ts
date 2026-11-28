@@ -9,11 +9,13 @@ export interface Vec3 {
   z: number;
 }
 
-export type GameMode = 'endless' | 'local2p';
+export type GameMode = 'endless' | 'duel';
 export type GameScreen = 'menu' | 'playing' | 'paused' | 'gameover';
-export type AimStyle = 'slingshot' | 'direct';
 export type Difficulty = 'easy' | 'medium' | 'hard';
-export type WeaponType = 'neon' | 'triple' | 'heavy' | 'emp';
+export type WeaponType = 'rifle' | 'neon' | 'knife' | 'grenade' | 'triple' | 'heavy' | 'emp';
+
+export type GrenadeThrowMode = 'long' | 'medium' | 'short';
+export type PowerupKind = 'rifle_ammo' | 'grenade' | 'minigun' | 'medkit' | 'shield' | 'freeze';
 export type FighterId = 'p1' | 'p2';
 export type HitZone = 'head' | 'torso' | 'arms' | 'legs';
 
@@ -40,9 +42,6 @@ export interface FighterHitboxes3D {
   torsoA: Vec3;
   torsoB: Vec3;
   torsoRadius: number;
-  legsA: Vec3;
-  legsB: Vec3;
-  legsRadius: number;
   legBackFoot: Vec3;
   legBackKnee: Vec3;
   legFrontFoot: Vec3;
@@ -84,7 +83,7 @@ export interface SkinConfig {
 export interface FighterState {
   id: FighterId;
   name: string;
-  x: number; // lateral meters (-3.2 .. +3.2)
+  x: number; // lateral meters
   groundY: number; // deck elevation in meters (0 = base bridge)
   z: number; // depth meters (p1 at 0, p2 at 20..56m)
   facingZ: 1 | -1; // +1 looks down +Z, -1 looks down -Z
@@ -100,32 +99,53 @@ export interface FighterState {
   // Matrix backbend & Shift+A/D shoulder-twist dodge state
   dodgeInput: boolean;
   leanProgress: number; // 0 = upright, 1 = full 82° Matrix backbend
-  sideLean: number; // -1 (Shift+A left shoulder twist), 0 (center), +1 (Shift+D right shoulder twist)
+  sideLean: number; // -1 (Shift+A left twist), 0 (center), +1 (Shift+D right twist)
   stamina: number; // 0..1
   staminaRecoveryDelay: number;
   dodgeDisabledTimer: number;
 
   // CS-style Jump & Crouch state (meters)
-  jumpY: number; // 0 on deck, > 0 airborne height in meters!
+  jumpY: number; // 0 on deck, > 0 airborne height in meters
   jumpVy: number;
   jumpBufferTimer: number;
-  landingDip: number; // CS2-style camera dip on landing
-  recoilKick: number; // CS2 FPS weapon recoil kick (0..1)
+  landingDip: number;
+  recoilKick: number; // 0..1
   muzzleFlashTimer: number;
   crouchInput: boolean;
   crouchProgress: number; // 0 = standing, 1 = crouch / mid-air leg tuck
 
-  // CS2 First-Person Camera Look + Weapon Aim state
-  throwCooldown: number;
+  // CS2 First-Person Camera Look + Weapon Aim + AK-47 Spray Recoil + Loadout Mag/Knife state
+  throwCooldown: number; // game-time cooldown
+  realFireCooldown: number; // real-time floor to prevent Matrix-tap fire-rate exploit
+  magAmmo: number; // current rounds loaded in default pistol magazine (0..12)
+  magCapacity: number; // default pistol magazine capacity (12, infinite reserve!)
+  rifleMag: number; // current rounds loaded in Slot 1 AK-47 magazine (0..30, starts empty!)
+  rifleMagCapacity: number; // AK-47 magazine capacity (30)
+  rifleReserve: number; // AK-47 reserve ammo earned from supply drops (starts at 0!)
+  grenadeCount: number; // Slot 4 CS2 HE Frag Grenades earned from supply drops (0..3)
+  grenadePinPulled: boolean; // True while holding LMB/RMB with pin pulled preparing to throw!
+  grenadeHoldMode: GrenadeThrowMode; // LMB = long, LMB+RMB = medium, RMB = short (CS2 authentic!)
+  grenadeHoldTime: number; // Seconds spent holding primed grenade (drives cock-back animation!)
+  grenadeThrowAnim: number; // > 0 = brief forward arm follow-through swing right after release
+  reloadTimer: number; // > 0 = seconds remaining on real-time pistol/rifle reload
+  reloadDuration: number; // total duration of active reload (for HUD/crosshair progress)
+  knifeSlashTimer: number; // > 0 = active CS2 melee blade attack animation
+  knifeSlashDuration: number; // duration of active knife slash/stab animation
+  knifeAttackMode: 'slash' | 'stab'; // LMB fast slash vs RMB heavy stab (CS2 authentic!)
+  equipTimer: number; // > 0 = active CS2 weapon draw / Karambit spin / AK-47 bolt-rack animation
+  equipDuration: number; // total duration of current weapon deploy animation
+  minigunTimer: number; // > 0 = legacy/overdrive rapid-fire timer
+  sprayIndex: number; // continuous spray shot index (0..29) driving CS2 AK-47 T-pattern
+  sprayDecayTimer: number; // grace window before spray pattern resets on fire release
+  recoilPitch: number; // smooth CS2 camera/crosshair vertical viewpunch (radians)
+  recoilYaw: number; // smooth CS2 camera/crosshair horizontal viewpunch (radians)
   overcharged: boolean;
-  charging: boolean;
-  lookYaw: number; // CS2 mouselook horizontal turn (radians, + = look right)
-  lookPitch: number; // CS2 mouselook vertical turn (radians, + = look up)
+  lookYaw: number; // horizontal camera turn (radians, 360° unbounded; 0 = +Z, +PI/2 = +X)
+  lookPitch: number; // vertical camera turn (radians, + = look up)
+  bodyYaw: number; // 3D world orientation of fighter skeleton (radians, 0 = +Z)
   aimYaw: number; // bullet launch lateral radians relative to facingZ
   aimPitch: number; // bullet launch elevation radians
   aimPower: number; // 0..1
-  crosshairNormX: number; // 0 in CS2 fixed-center mode
-  crosshairNormY: number; // 0 in CS2 fixed-center mode
   selectedWeapon: WeaponType;
   hitFlashTimer: number;
   deathTimer: number;
@@ -133,15 +153,15 @@ export interface FighterState {
   alive: boolean;
 
   // CS2 WASD Movement & Walk state
-  moveForward: number; // -1 (S), 0, +1 (W)
-  moveRight: number; // -1 (A), 0, +1 (D)
+  moveForward: number; // -1..+1
+  moveRight: number; // -1..+1
   vx: number; // m/s lateral velocity
   vz: number; // m/s depth velocity
-  walkCycle: number; // radians, drives weapon walk-bob, footsteps & 3D leg stride
+  walkCycle: number; // radians
   speedRatio: number; // 0..1 normalized horizontal speed
-  animTime: number; // elapsed fighter animation clock (drives Matrix arm balance waves)
+  animTime: number;
 
-  // AI parameters
+  // AI parameters & CS2 Cover-Peek state
   aiThinkTimer: number;
   aiAccuracy: number;
   aiCanDodge: boolean;
@@ -149,6 +169,10 @@ export interface FighterState {
   aiBurstRemaining: number;
   aiStrafeDir: -1 | 0 | 1;
   aiStrafeTimer: number;
+  aiCoverState: 'exposed' | 'hiding' | 'peeking';
+  aiCoverTimer: number;
+  aiTargetX: number | null;
+  aiTargetZ: number | null;
 }
 
 export interface SpearEntity {
@@ -172,10 +196,11 @@ export interface SpearEntity {
   clashPower: number;
   color: string;
   overcharged: boolean;
+  wallbanged: boolean;
+  penetratedObstacleIds: number[];
   active: boolean;
   deflected: boolean;
   stuck: boolean;
-  hasSplit: boolean;
   age: number;
   trail: Vec3[];
   nearMissChecked: Record<FighterId, boolean>;
@@ -185,7 +210,7 @@ export interface SpearEntity {
   wouldHitStandingLow: Record<FighterId, boolean>;
 }
 
-export type ObstacleKind = 'shield' | 'ricochet' | 'barrel';
+export type ObstacleKind = 'shield' | 'barrel' | 'cover_full' | 'cover_half';
 
 export interface ObstacleEntity {
   id: number;
@@ -195,17 +220,52 @@ export interface ObstacleEntity {
   z: number;
   baseX: number;
   baseY: number;
-  width: number; // meters
-  height: number; // meters
-  depth: number; // meters
+  width: number; // meters (X span)
+  height: number; // meters (Y span)
+  depth: number; // meters (Z span)
   hp: number;
   maxHp: number;
+  indestructible?: boolean;
+  accent?: string;
   moveAmpX: number;
   moveAmpY: number;
   moveSpeed: number;
   phase: number;
   alive: boolean;
   flashTimer: number;
+}
+
+export interface GrenadeEntity {
+  id: number;
+  owner: FighterId;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  fuse: number; // seconds remaining before detonation
+  maxFuse: number;
+  spin: number;
+  alive: boolean;
+  trail: Vec3[];
+}
+
+export interface PowerupEntity {
+  id: number;
+  kind: PowerupKind;
+  x: number;
+  y: number;
+  z: number;
+  baseX: number;
+  baseY: number;
+  radius: number; // collision sphere radius in meters
+  driftAmpX: number;
+  driftSpeed: number;
+  phase: number;
+  life: number;
+  maxLife: number;
+  alive: boolean;
 }
 
 export interface Particle {
@@ -254,6 +314,7 @@ export interface SaveData {
   ammo: Record<WeaponType, number>;
   unlockedSkins: string[];
   equippedSkin: string;
-  aimStyle: AimStyle;
   difficulty: Difficulty;
+  mouseSensitivity: number;
+  masterVolume: number;
 }
