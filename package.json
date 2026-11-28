@@ -1,0 +1,19 @@
+{
+  "name": "matrix-spear",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "MATRIX SPEAR — Neon cyberpunk spear-duel game with Matrix backbend dodge and mid-air spear clash, built for YouTube Playables.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "build:zip": "npm run build && node scripts/pack-playable.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.2",
+    "vite": "^6.2.0",
+    "vitest": "^3.0.8"
+  }
+}
