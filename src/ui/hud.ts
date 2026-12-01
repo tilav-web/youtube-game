@@ -90,7 +90,13 @@ export class HudController {
     requireEl<HTMLInputElement>('slider-sens-pause'),
     requireEl<HTMLInputElement>('slider-sens-menu'),
   ];
-  private sensValues: HTMLElement[] = [requireEl('val-sens-pause'), requireEl('val-sens-menu')];
+  private sensInputs: HTMLInputElement[] = [
+    requireEl<HTMLInputElement>('input-sens-pause'),
+    requireEl<HTMLInputElement>('input-sens-menu'),
+  ];
+  private sensPresetBtns: HTMLButtonElement[] = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-sens-preset]')
+  );
   private volSliders: HTMLInputElement[] = [
     requireEl<HTMLInputElement>('slider-vol-pause'),
     requireEl<HTMLInputElement>('slider-vol-menu'),
@@ -199,6 +205,23 @@ export class HudController {
         if (Number.isFinite(val)) this.cb.onChangeSensitivity(val);
       });
     }
+    for (const numInput of this.sensInputs) {
+      this.on(numInput, 'change', () => {
+        const val = parseFloat(numInput.value);
+        if (Number.isFinite(val)) this.cb.onChangeSensitivity(val);
+        else if (this.lastSaveSnapshot) this.syncSettings(this.lastSaveSnapshot);
+      });
+      this.on(numInput, 'keydown', (e) => {
+        e.stopPropagation();
+        if ((e as KeyboardEvent).key === 'Enter') numInput.blur();
+      });
+    }
+    for (const presetBtn of this.sensPresetBtns) {
+      this.on(presetBtn, 'click', () => {
+        const val = parseFloat(presetBtn.dataset.sensPreset ?? '');
+        if (Number.isFinite(val)) this.cb.onChangeSensitivity(val);
+      });
+    }
     for (const slider of this.volSliders) {
       this.on(slider, 'input', () => {
         const val = parseFloat(slider.value);
@@ -216,10 +239,16 @@ export class HudController {
   }
 
   syncSettings(save: SaveData): void {
-    const sensText = `${save.mouseSensitivity.toFixed(2)}x`;
+    const sensFixed = save.mouseSensitivity.toFixed(2);
     const volPct = `${Math.round(save.masterVolume * 100)}%`;
-    for (const s of this.sensSliders) s.value = save.mouseSensitivity.toFixed(2);
-    for (const v of this.sensValues) v.textContent = sensText;
+    for (const s of this.sensSliders) s.value = sensFixed;
+    for (const inp of this.sensInputs) {
+      if (document.activeElement !== inp) inp.value = sensFixed;
+    }
+    for (const btn of this.sensPresetBtns) {
+      const pVal = parseFloat(btn.dataset.sensPreset ?? '');
+      btn.classList.toggle('active', Number.isFinite(pVal) && Math.abs(pVal - save.mouseSensitivity) < 0.015);
+    }
     for (const s of this.volSliders) s.value = save.masterVolume.toFixed(2);
     for (const v of this.volValues) v.textContent = volPct;
   }

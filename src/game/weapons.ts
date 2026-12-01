@@ -113,6 +113,9 @@ export const SKINS: SkinConfig[] = [
 
 const VALID_SKIN_IDS = new Set(SKINS.map((s) => s.id));
 
+export const MIN_MOUSE_SENSITIVITY = 0.1;
+export const MAX_MOUSE_SENSITIVITY = 8.0;
+
 function safeInt(v: unknown, fallback: number, min: number): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.max(min, Math.floor(v)) : fallback;
 }
@@ -187,7 +190,12 @@ export function deserializeSave(raw: string | null): SaveData {
         parsed.difficulty === 'easy' || parsed.difficulty === 'medium' || parsed.difficulty === 'hard'
           ? parsed.difficulty
           : base.difficulty,
-      mouseSensitivity: safeFloat(parsed.mouseSensitivity, base.mouseSensitivity, 0.3, 2.5),
+      mouseSensitivity: safeFloat(
+        parsed.mouseSensitivity,
+        base.mouseSensitivity,
+        MIN_MOUSE_SENSITIVITY,
+        MAX_MOUSE_SENSITIVITY
+      ),
       masterVolume: safeFloat(parsed.masterVolume, base.masterVolume, 0, 1),
     };
   } catch {

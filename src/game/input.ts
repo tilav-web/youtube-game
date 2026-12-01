@@ -1,3 +1,5 @@
+import { MAX_MOUSE_SENSITIVITY, MIN_MOUSE_SENSITIVITY } from './weapons';
+
 export interface InputCallbacks {
   isPlaying(): boolean;
   isPaused(): boolean;
@@ -14,6 +16,7 @@ export interface InputCallbacks {
   onCycleWeapon(delta: 1 | -1): void;
   onQuickSwitch?(): void;
   onReload?(): void;
+  onAdjustSensitivity?(delta: number): void;
   onRequestLaserAd(): void;
   onTogglePause(): void;
   onPointerLockLost(): void;
@@ -98,19 +101,41 @@ export class InputController {
   }
 
   setSensitivity(mult: number): void {
-    this.sensitivity = Math.max(0.3, Math.min(2.5, mult));
+    this.sensitivity = Math.max(MIN_MOUSE_SENSITIVITY, Math.min(MAX_MOUSE_SENSITIVITY, mult));
+  }
+
+  getSensitivity(): number {
+    return this.sensitivity;
   }
 
   requestPointerLock(): void {
     if (typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)').matches) return;
     if (typeof document === 'undefined' || document.pointerLockElement === this.canvas) return;
     try {
-      const req = this.canvas.requestPointerLock?.() as unknown as Promise<void> | undefined;
-      if (req && typeof req.catch === 'function') {
-        req.catch(() => {});
+      // Request CS2-style Raw Input (unadjustedMovement: true) with automatic fallback
+      const lockFn = this.canvas.requestPointerLock as unknown as
+        | ((options?: { unadjustedMovement?: boolean }) => Promise<void> | void)
+        | undefined;
+      if (!lockFn) return;
+      const req = lockFn.call(this.canvas, { unadjustedMovement: true });
+      if (req && typeof (req as Promise<void>).catch === 'function') {
+        (req as Promise<void>).catch(() => {
+          try {
+            const fallback = lockFn.call(this.canvas);
+            if (fallback && typeof (fallback as Promise<void>).catch === 'function') {
+              (fallback as Promise<void>).catch(() => {});
+            }
+          } catch {
+            // Safe fallback when pointer lock is unavailable in a sandboxed iframe
+          }
+        });
       }
     } catch {
-      // Safe fallback when pointer lock is unavailable in a sandboxed iframe
+      try {
+        this.canvas.requestPointerLock?.();
+      } catch {
+        // Ignore
+      }
     }
   }
 
@@ -406,6 +431,8 @@ export class InputController {
         }
       }
       if (document.pointerLockElement === this.canvas) {
+        // Guard against single-frame browser pointer-lock jump spikes
+        if (Math.abs(e.movementX) > 400 || Math.abs(e.movementY) > 400) return;
         const sens = BASE_MOUSE_SENS * this.sensitivity;
         this.look.yaw += e.movementX * sens;
         this.look.pitch -= e.movementY * sens;
@@ -580,6 +607,14 @@ export class InputController {
       }
       if (!isRepeat && e.code === 'KeyR') this.cb.onReload?.();
       if (!isRepeat && e.code === 'KeyL') this.cb.onRequestLaserAd();
+      if (e.code === 'BracketLeft' || e.code === 'Minus') {
+        e.preventDefault();
+        this.cb.onAdjustSensitivity?.(-0.1);
+      }
+      if (e.code === 'BracketRight' || e.code === 'Equal') {
+        e.preventDefault();
+        this.cb.onAdjustSensitivity?.(0.1);
+      }
 
       if (!isRepeat && e.code === 'Space') this.cb.onJump();
 

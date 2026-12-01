@@ -681,7 +681,7 @@ describe('CS2 Movement, Jump/Crouch, Ragdoll Bounds & Save Validation', () => {
     expect(restored.unlockedSkins).toEqual(['matrix']);
     expect(restored.equippedSkin).toBe('matrix');
     expect(restored.difficulty).toBe('medium');
-    expect(restored.mouseSensitivity).toBe(2.5);
+    expect(restored.mouseSensitivity).toBe(8);
     expect(restored.masterVolume).toBe(0);
 
     const valid = createDefaultSave();

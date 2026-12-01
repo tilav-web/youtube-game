@@ -72,7 +72,15 @@ import type {
   WeaponType,
 } from './types';
 import { VfxManager } from './vfx';
-import { createDefaultSave, deserializeSave, serializeSave, SKINS, WEAPON_ORDER } from './weapons';
+import {
+  createDefaultSave,
+  deserializeSave,
+  MAX_MOUSE_SENSITIVITY,
+  MIN_MOUSE_SENSITIVITY,
+  serializeSave,
+  SKINS,
+  WEAPON_ORDER,
+} from './weapons';
 
 const FIXED_DT = 1 / 100;
 const MAX_SUBSTEPS = 4;
@@ -213,8 +221,9 @@ export class MatrixDuelEngine {
         void this.persistSave();
       },
       onChangeSensitivity: (sensitivity: number) => {
-        this.save.mouseSensitivity = Math.max(0.3, Math.min(2.5, sensitivity));
-        this.input.setSensitivity(this.save.mouseSensitivity);
+        const clamped = Math.round(Math.max(MIN_MOUSE_SENSITIVITY, Math.min(MAX_MOUSE_SENSITIVITY, sensitivity)) * 100) / 100;
+        this.save.mouseSensitivity = clamped;
+        this.input.setSensitivity(clamped);
         this.hud.syncSettings(this.save);
         void this.persistSave();
       },
@@ -400,6 +409,29 @@ export class MatrixDuelEngine {
         this.equipPlayerWeapon(target);
       },
       onReload: () => this.triggerManualReload(),
+      onAdjustSensitivity: (delta: number) => {
+        const next =
+          Math.round(
+            Math.max(MIN_MOUSE_SENSITIVITY, Math.min(MAX_MOUSE_SENSITIVITY, this.save.mouseSensitivity + delta)) * 100
+          ) / 100;
+        if (next === this.save.mouseSensitivity) return;
+        this.save.mouseSensitivity = next;
+        this.input.setSensitivity(next);
+        this.hud.syncSettings(this.save);
+        this.audio.playUiClick();
+        const fwdX = Math.sin(this.p1.lookYaw);
+        const fwdZ = Math.cos(this.p1.lookYaw);
+        this.vfx.spawnFloatingText(
+          this.p1.x + fwdX * 4,
+          this.p1.groundY + 1.8,
+          this.p1.z + fwdZ * 4,
+          `SENS ${next.toFixed(2)}`,
+          '[ / ] ADJUST',
+          '#00e5ff',
+          0.95
+        );
+        void this.persistSave();
+      },
       onRequestLaserAd: () => {
         if (this.ads.supportsRewarded && this.laserShotsLeft <= 0) {
           void this.handleLaserAd();

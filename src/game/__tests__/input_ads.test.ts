@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IPlatformSDK } from '../../sdk/types';
 import { AdManager } from '../ads';
 import { InputController } from '../input';
+import { createDefaultSave, deserializeSave, serializeSave } from '../weapons';
 
 function createMiniEventTarget() {
   const map = new Map<string, Set<EventListener>>();
@@ -236,5 +237,78 @@ describe('InputController Pause Toggle & Mobile Touch Firing', () => {
     expect(winTarget.listenerCount('mousemove')).toBe(0);
     expect(winTarget.listenerCount('mouseup')).toBe(0);
     expect(docTarget.listenerCount('pointerlockchange')).toBe(0);
+  });
+
+  it('scales CS2 pointer-lock mouselook by 0.10-8.00 sensitivity, supports [/] hotkeys, and persists SaveData', () => {
+    const winTarget = createMiniEventTarget();
+    const docTarget = createMiniEventTarget();
+    const canvasTarget = {
+      ...createMiniEventTarget(),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 1280, height: 720 }),
+      setPointerCapture: vi.fn(),
+    };
+
+    vi.stubGlobal('window', {
+      ...winTarget,
+      matchMedia: () => ({ matches: false }),
+    });
+    vi.stubGlobal('document', {
+      ...docTarget,
+      pointerLockElement: canvasTarget,
+      fullscreenElement: null,
+      getElementById: () => null,
+    });
+
+    let lastYaw = 0;
+    const sensDeltas: number[] = [];
+
+    const input = new InputController(canvasTarget as unknown as HTMLCanvasElement, {
+      isPlaying: () => true,
+      isPaused: () => false,
+      onUnlockAudio: vi.fn(),
+      onLookUpdate: (yaw) => {
+        lastYaw = yaw;
+      },
+      onMoveInput: vi.fn(),
+      onThrow: vi.fn(),
+      onDodgeChange: vi.fn(),
+      onJump: vi.fn(),
+      onCrouchChange: vi.fn(),
+      onSelectWeaponIndex: vi.fn(),
+      onCycleWeapon: vi.fn(),
+      onAdjustSensitivity: (d) => sensDeltas.push(d),
+      onRequestLaserAd: vi.fn(),
+      onTogglePause: vi.fn(),
+      onPointerLockLost: vi.fn(),
+    });
+
+    // Clamps CS2 range [0.10 .. 8.00]
+    input.setSensitivity(0.01);
+    expect(input.getSensitivity()).toBe(0.1);
+    input.setSensitivity(15);
+    expect(input.getSensitivity()).toBe(8.0);
+
+    // Turning at 2.00 sens turns exactly 2x further than 1.00 sens for identical mouse delta
+    input.resetLook();
+    input.setSensitivity(1.0);
+    winTarget.emit('mousemove', { movementX: 100, movementY: 0, buttons: 0 });
+    const yawAt1 = lastYaw;
+
+    input.resetLook();
+    input.setSensitivity(2.0);
+    winTarget.emit('mousemove', { movementX: 100, movementY: 0, buttons: 0 });
+    expect(lastYaw).toBeCloseTo(yawAt1 * 2, 5);
+
+    // Live CS2 sensitivity hotkeys ([ / ] and - / =)
+    winTarget.emit('keydown', { code: 'BracketLeft' });
+    winTarget.emit('keydown', { code: 'BracketRight' });
+    expect(sensDeltas).toEqual([-0.1, 0.1]);
+
+    // Persistence across SaveData serialization
+    const save = createDefaultSave();
+    save.mouseSensitivity = 3.45;
+    expect(deserializeSave(serializeSave(save)).mouseSensitivity).toBe(3.45);
+
+    input.dispose();
   });
 });
